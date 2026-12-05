@@ -14,7 +14,9 @@
 
 #include "Renderer/Common/RenderTypes.h"
 #include "Physics/VehicleSettings.h"
+#include "Physics/WaterSimulation.h"
 #include "Scene/GameplaySettings.h"
+#include "Renderer/Hlod.h"
 #include "Physics/ColliderData.h"
 #include "Physics/RagdollSettings.h"
 
@@ -57,6 +59,7 @@ struct LevelEntity {
     EnginePhysics::RagdollSettings ragdollSettings;
     EnginePhysics::VehicleSettings vehicle;
     EngineScene::GameplaySettings gameplay;
+    EngineRender::HlodSettings hlod;
     int physicsShapeType = 0;  // 0=Box, 1=Sphere, 2=Capsule, 3=Plane, 4=ConvexMesh, 5=TriangleMesh
     float physicsMass = 10.0f;
     float physicsLinearDamping=.05f,physicsAngularDamping=.05f;
@@ -67,6 +70,7 @@ struct LevelEntity {
 };
 
 struct LevelData {
+    EnginePhysics::WaterSettings water;
     std::string format = "Idontknow.Level";
     int version = 1;
     std::string levelName = "main";

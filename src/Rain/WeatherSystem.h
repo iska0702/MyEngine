@@ -16,6 +16,7 @@ public:
     bool IsLightningActive() const { return m_lightningIntensity > 0.01f; }
 
     WeatherPreset GetCurrentPreset() const { return m_currentPreset; }
+    bool IsClearing() const { return m_clearBlendRemaining > 0.f; }
 
     // Dynamic Weather Atmosphere Properties
     float GetCloudDensity() const { return m_cloudDensity; }
@@ -27,6 +28,7 @@ public:
 
 private:
     WeatherPreset m_currentPreset = WeatherPreset::Clear;
+    float m_clearBlendRemaining = 0.f;
 
     // Atmospheric properties
     float m_cloudDensity = 0.20f;

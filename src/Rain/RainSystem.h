@@ -5,6 +5,7 @@
 #include "Renderer/Camera.h"
 #include <vector>
 #include <memory>
+#include <functional>
 
 #if defined(_WIN32)
 #include <d3d12.h>
@@ -21,6 +22,7 @@ using Microsoft::WRL::ComPtr;
 
 class RainSystem {
 public:
+    using SurfaceTrace = std::function<bool(const XMFLOAT3&, const XMFLOAT3&, XMFLOAT3&, XMFLOAT3&)>;
     static RainSystem& Get();
 
 #if defined(_WIN32)
@@ -32,7 +34,8 @@ public:
 #endif
     void Shutdown();
 
-    void Update(float dt, const XMFLOAT3& cameraPos, const std::vector<Camera::CollisionBox>& collisionBoxes);
+    void Update(float dt, const XMFLOAT3& cameraPos, const std::vector<Camera::CollisionBox>& collisionBoxes,
+                const SurfaceTrace& trace = {});
 
     RainSettings& GetSettings() { return m_settings; }
     const RainSettings& GetSettings() const { return m_settings; }
@@ -42,7 +45,10 @@ public:
 
     const RainDebugStats& GetDebugStats() const { return m_debugStats; }
 
-    void SetWeatherPreset(WeatherPreset preset) { m_weather.SetPreset(preset, m_settings); }
+    void SetWeatherPreset(WeatherPreset preset) {
+        m_settings.automaticPrecipitation = false;
+        m_weather.SetPreset(preset, m_settings);
+    }
 
 private:
     RainSystem();

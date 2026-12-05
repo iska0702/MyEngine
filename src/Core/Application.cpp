@@ -5,6 +5,7 @@
 #endif
 #include "PostProcess/PostProcessSerialization.h"
 #include "Renderer/Common/SceneLighting.h"
+#include "Physics/WaterSimulation.h"
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -32,6 +33,64 @@
 #endif
 #include "Window.h"
 #include "Renderer.h"
+#if defined(_WIN32)
+#include <array>
+namespace {
+void UpdateWaterSurface(Renderer& renderer) {
+    auto& water = EnginePhysics::WaterSimulation::Get();
+    const auto& settings = water.settings;
+    auto& models = renderer.GetDynamicModels();
+    const auto mesh = std::find_if(models.begin(), models.end(), [&](const auto& model) {
+        return water.meshId && model.modelId == water.meshId;
+    });
+    if (mesh != models.end()) mesh->visible = settings.enabled;
+    if (!settings.enabled) return;
+
+    static uint64_t uploadedRevision = 0;
+    static std::array<float, 5> uploadedLayout{};
+    const std::array layout{settings.x, settings.y, settings.z, settings.width, settings.length};
+    if (mesh != models.end() && uploadedRevision == water.surfaceRevision) return;
+    constexpr int grid = EnginePhysics::WaterSimulation::Grid;
+    static std::vector<Renderer::Vertex> vertices(grid * grid);
+    const float dx = settings.width / (grid - 1);
+    const float dz = settings.length / (grid - 1);
+    for (int row = 0; row < grid; ++row) {
+        for (int col = 0; col < grid; ++col) {
+            const float x = settings.x - settings.width * .5f + col * dx;
+            const float z = settings.z - settings.length * .5f + row * dz;
+            const float slopeX = (water.Surface(x + .5f * dx, z) - water.Surface(x - .5f * dx, z)) / dx;
+            const float slopeZ = (water.Surface(x, z + .5f * dz) - water.Surface(x, z - .5f * dz)) / dz;
+            const float invLength = 1.f / std::sqrt(1.f + slopeX * slopeX + slopeZ * slopeZ);
+            vertices[row * grid + col] = {{x, water.Surface(x, z), z},
+                {-slopeX * invLength, invLength, -slopeZ * invLength},
+                {1.f, 1.f, float(col) / (grid - 1), float(row) / (grid - 1)}};
+        }
+    }
+    static const auto indices = [] {
+        std::vector<uint32_t> result;
+        result.reserve((grid - 1) * (grid - 1) * 6);
+        for (uint32_t row = 0; row < grid - 1; ++row)
+            for (uint32_t col = 0; col < grid - 1; ++col) {
+                const uint32_t i = row * grid + col;
+                result.insert(result.end(), {i, i + grid, i + 1, i + 1, i + grid, i + grid + 1});
+            }
+        return result;
+    }();
+    if (mesh == models.end()) {
+        Renderer::PBRMaterial material;
+        material.ApplyPreset(Renderer::MaterialPreset::Water);
+        water.meshId = renderer.CreateDynamicClothModel("Water surface", vertices, indices, material);
+        if (!water.meshId) return;
+    } else if (layout != uploadedLayout) {
+        if (!renderer.UpdateDynamicModelTopology(water.meshId, vertices, indices)) return;
+    } else if (!renderer.UpdateDynamicModelVertexBuffer(water.meshId, vertices)) {
+        return;
+    }
+    uploadedLayout = layout;
+    uploadedRevision = water.surfaceRevision;
+}
+}
+#endif
 #if defined(_WIN32) && defined(ENGINE_EDITOR)
 #include "VR/OpenXRSession.h"
 static bool s_showVRDiagnostics = false;
@@ -47,6 +106,10 @@ static bool s_showVRDiagnostics = false;
 #include "Animation/AnimationSystem.h"
 #include "Rain/RainSystem.h"
 #include "Physics/PhysicsSystem.h"
+#if defined(_WIN32)
+#include "Physics/RainCatchment.h"
+#include "Renderer/RainCatchmentSurface.inl"
+#endif
 #include "Physics/ClothSystem.h"
 #include "Physics/HairSystem.h"
 #include "UI/WebMenuSystem.h"
@@ -99,6 +162,7 @@ static bool s_showVRDiagnostics = false;
 #include <sstream>
 #include <filesystem>
 #include <chrono>
+#include <cstring>
 #include <thread>
 #include <type_traits>
 
@@ -273,8 +337,12 @@ std::string Application::CaptureScene() {
         <<m_dynamicResolutionEnabled<<' '<<m_targetFps<<' '<<m_minimumRenderScale<<' '<<m_limitFrameRate<<'\n';
     file << "GRAPHICS_FEATURES " << m_renderer->IsSSAOEnabled() << " " << m_renderer->IsSSGIEnabled() << " " << m_renderer->IsVSMEnabled() << " " << m_renderer->IsVolumetricFogEnabled() << " " << m_renderer->GetVolumetricFogDensity() << " " << m_renderer->GetCloudDensity() << " " << m_renderer->GetFOV() << "\n";
     file << "WORLD_TIME " << m_worldClockEnabled << " " << m_worldClockRunning << " " << m_worldMinutes << "\n";
+    EnginePhysics::WriteWater(file, EnginePhysics::WaterSimulation::Get().settings);
+    file << "CELESTIAL_LIGHT " << m_renderer->GetSunIntensity() << ' ' << m_renderer->GetMoonIntensity() << ' '
+         << m_renderer->GetMoonCloudRadius() << ' ' << m_renderer->GetCloudViewDistance() << '\n';
     file << "DLSS_RR " << static_cast<int>(m_renderer->GetDLSSRayReconstructionVersion()) << "\n";
     file << "GI_INTENSITY " << m_renderer->GetSSGIIntensity() << "\n";
+    file << "RTGI_QUALITY " << m_renderer->GetRTGISamples() << ' ' << m_renderer->GetRTGIBounces() << '\n';
     file << "PATH_TRACING_SAMPLES " << m_renderer->GetPathTracingSamples() << "\n";
     auto& models = m_renderer->GetModels();
     for (const auto& model : models) {
@@ -285,6 +353,7 @@ std::string Application::CaptureScene() {
         file << "GEOMETRY_REF " << std::quoted(model.geometryName) << "\n";
         file << "PREFAB_LINK " << std::quoted(model.prefabSource) << " " << std::quoted(model.prefabNode) << "\n";
         EngineScene::WriteGameplay(file,model.gameplay);
+        EngineRender::WriteHlod(file, model.hlod);
         file << "VISIBLE " << (model.visible ? 1 : 0) << "\n";
         file << "COLLISION " << (model.hasCollision ? 1 : 0) << "\n";
         file << "ALBEDO_INDEX " << model.albedoIndex << "\n";
@@ -322,11 +391,13 @@ std::string Application::CaptureScene() {
 
     auto& dynModels = m_renderer->GetDynamicModels();
     for (const auto& model : dynModels) {
+        if (EnginePhysics::WaterSimulation::Get().IsWaterMesh(model.modelId)) continue;
         file << "DYN_MODEL " << model.name << "\n";
         file << "FILEPATH " << model.filepath << "\n";
         file << "GEOMETRY_REF " << std::quoted(model.geometryName) << "\n";
         file << "PREFAB_LINK " << std::quoted(model.prefabSource) << " " << std::quoted(model.prefabNode) << "\n";
         EngineScene::WriteGameplay(file,model.gameplay);
+        EngineRender::WriteHlod(file, model.hlod);
         file << "VISIBLE " << (model.visible ? 1 : 0) << "\n";
         file << "COLLISION " << (model.hasCollision ? 1 : 0) << "\n";
         file << "ALBEDO_INDEX " << model.albedoIndex << "\n";
@@ -364,11 +435,15 @@ std::string Application::CaptureScene() {
 
     // Save RainSystem Settings
     const auto& rainSettings = EngineRain::RainSystem::Get().GetSettings();
+    file << "RAIN_PRESET " << static_cast<int>(rainSettings.weather) << "\n";
+    file << "RAIN_TEMPERATURE " << rainSettings.temperatureC << ' ' << rainSettings.automaticPrecipitation << '\n';
     file << "RAIN_ENABLED " << (rainSettings.enabled ? 1 : 0) << "\n";
     file << "RAIN_INTENSITY " << rainSettings.intensity << "\n";
     file << "RAIN_PARTICLES " << rainSettings.particleCount << "\n";
     file << "RAIN_AREA " << rainSettings.areaRadius << "\n";
     file << "RAIN_DROP_SPEED " << rainSettings.fallSpeed << "\n";
+    file << "RAIN_DIMENSIONS " << rainSettings.dropWidth << ' ' << rainSettings.dropLength << ' ' << rainSettings.areaHeight << '\n';
+    file << "RAIN_CUSTOM_PARTICLES " << rainSettings.useCustomParticleCount << '\n';
     file << "RAIN_WIND_ENABLED " << (rainSettings.wind.enabled ? 1 : 0) << "\n";
     file << "RAIN_WIND_STRENGTH " << rainSettings.wind.speed << "\n";
     file << "RAIN_WIND_DIR " << rainSettings.wind.direction.x << " " << rainSettings.wind.direction.y << " " << rainSettings.wind.direction.z << "\n";
@@ -440,8 +515,18 @@ void Application::ApplyScene(const std::string& sceneData) {
     m_minimumRenderScale = 50;
     m_limitFrameRate = false;
     if (sceneData.empty()) return;
+    auto& water = EnginePhysics::WaterSimulation::Get();
+    water.settings = {};
+    water.ResetWaves();
+    ++water.sceneRevision;
+    auto& sceneWeather = EngineRain::RainSystem::Get();
+    const auto weatherDebug = sceneWeather.GetSettings().debugVis;
+    sceneWeather.GetSettings() = EngineRain::RainSettings{};
+    sceneWeather.GetSettings().debugVis = weatherDebug;
+    sceneWeather.GetWeatherSystem() = EngineRain::WeatherSystem{};
     m_worldClockEnabled = false;
     m_worldClockRunning = false;
+    m_renderer->SetCelestialLighting(1.f, 1.f, 55.f, 40.f);
 
     std::string line;
     m_renderer->SynchronizeForUpdate();
@@ -469,11 +554,34 @@ void Application::ApplyScene(const std::string& sceneData) {
         iss >> tag;
         
         if(tag.rfind("RAIN_",0)==0){
-        if (tag == "RAIN_ENABLED") { int val; iss >> val; EngineRain::RainSystem::Get().GetSettings().enabled = (val != 0); }
+        if (tag == "RAIN_PRESET") {
+            int preset;
+            if (iss >> preset && preset > 0 && preset <= static_cast<int>(EngineRain::WeatherPreset::Snow))
+                sceneWeather.SetWeatherPreset(static_cast<EngineRain::WeatherPreset>(preset));
+        }
+        else if (tag == "RAIN_TEMPERATURE") {
+            float celsius;
+            bool automatic;
+            if (iss >> celsius >> automatic && std::isfinite(celsius)) {
+                sceneWeather.GetSettings().temperatureC = (std::clamp)(celsius, -80.f, 60.f);
+                sceneWeather.GetSettings().automaticPrecipitation = automatic;
+            }
+        }
+        else if (tag == "RAIN_ENABLED") { int val; iss >> val; EngineRain::RainSystem::Get().GetSettings().enabled = (val != 0); }
         else if (tag == "RAIN_INTENSITY") iss >> EngineRain::RainSystem::Get().GetSettings().intensity;
         else if (tag == "RAIN_PARTICLES") iss >> EngineRain::RainSystem::Get().GetSettings().particleCount;
         else if (tag == "RAIN_AREA") iss >> EngineRain::RainSystem::Get().GetSettings().areaRadius;
         else if (tag == "RAIN_DROP_SPEED") iss >> EngineRain::RainSystem::Get().GetSettings().fallSpeed;
+        else if (tag == "RAIN_DIMENSIONS") {
+            float width, length, height;
+            if (iss >> width >> length >> height && std::isfinite(width) && std::isfinite(length) && std::isfinite(height)) {
+                auto& settings = sceneWeather.GetSettings();
+                settings.dropWidth = (std::clamp)(width, .001f, 2.f);
+                settings.dropLength = (std::clamp)(length, .001f, 5.f);
+                settings.areaHeight = (std::clamp)(height, 1.f, 250.f);
+            }
+        }
+        else if (tag == "RAIN_CUSTOM_PARTICLES") iss >> sceneWeather.GetSettings().useCustomParticleCount;
         else if (tag == "RAIN_WIND_ENABLED") { int val; iss >> val; EngineRain::RainSystem::Get().GetSettings().wind.enabled = (val != 0); }
         else if (tag == "RAIN_WIND_STRENGTH") iss >> EngineRain::RainSystem::Get().GetSettings().wind.speed;
         else if (tag == "RAIN_WIND_DIR") iss >> EngineRain::RainSystem::Get().GetSettings().wind.direction.x >> EngineRain::RainSystem::Get().GetSettings().wind.direction.y >> EngineRain::RainSystem::Get().GetSettings().wind.direction.z;
@@ -521,6 +629,16 @@ void Application::ApplyScene(const std::string& sceneData) {
             }
             continue;
         }
+        if (tag == "CELESTIAL_LIGHT") {
+            float sun, moon, radius, distance;
+            if (iss >> sun >> moon >> radius >> distance)
+                m_renderer->SetCelestialLighting(sun, moon, radius, distance);
+            continue;
+        }
+        if (tag == "WATER_VOLUME") {
+            EnginePhysics::ReadWater(iss, water.settings);
+            continue;
+        }
         if (tag == "WORLD_TIME") {
             bool enabled = false, running = false;
             double minutes = 720.0;
@@ -536,6 +654,11 @@ void Application::ApplyScene(const std::string& sceneData) {
         if(tag=="DLSS_RR"){int preset=0;if(iss>>preset)m_renderer->SetDLSSRayReconstructionVersion(static_cast<Renderer::DLSSRRVersion>(preset));continue;}
         if (tag == "PATH_TRACING_SAMPLES") { int samples = 1; if (iss >> samples) m_renderer->SetPathTracingSamples(samples); continue; }
         if(tag=="GI_INTENSITY"){float intensity=1;if(iss>>intensity)m_renderer->SetSSGIIntensity(intensity);continue;}
+        if (tag == "RTGI_QUALITY") {
+            int samples, bounces;
+            if (iss >> samples >> bounces) m_renderer->SetRTGIQuality(samples, bounces);
+            continue;
+        }
         if (tag == "WORLD_LAYOUT") {
             int revision = 0;
             iss >> revision;
@@ -605,6 +728,7 @@ void Application::ApplyScene(const std::string& sceneData) {
             else if(tag=="TESSELLATION"){if(!EngineRender::ReadTessellation(iss,currentModel->material.tessellation))throw std::runtime_error("Invalid tessellation settings");}
             else if (tag == "GEOMETRY_REF") { iss >> std::quoted(currentModel->geometryName); }
             else if (tag == "GAMEPLAY") { EngineScene::ReadGameplay(iss,currentModel->gameplay); }
+            else if (tag == "HLOD") { EngineRender::ReadHlod(iss, currentModel->hlod); }
             else if (tag == "PREFAB_LINK") { iss >> std::quoted(currentModel->prefabSource) >> std::quoted(currentModel->prefabNode); }
             else if (EnginePhysics::ReadCollider(tag, iss, currentModel->collider)) {}
             else if (EnginePhysics::ReadRagdoll(tag, iss, currentModel->ragdollSettings)) {}
@@ -653,6 +777,7 @@ void Application::ApplyScene(const std::string& sceneData) {
             else if(tag=="TESSELLATION"){if(!EngineRender::ReadTessellation(iss,currentDynModel->material.tessellation))throw std::runtime_error("Invalid tessellation settings");}
             else if (tag == "GEOMETRY_REF") { iss >> std::quoted(currentDynModel->geometryName); }
             else if (tag == "GAMEPLAY") { EngineScene::ReadGameplay(iss,currentDynModel->gameplay); }
+            else if (tag == "HLOD") { EngineRender::ReadHlod(iss, currentDynModel->hlod); }
             else if (tag == "PREFAB_LINK") { iss >> std::quoted(currentDynModel->prefabSource) >> std::quoted(currentDynModel->prefabNode); }
             else if (EnginePhysics::ReadCollider(tag, iss, currentDynModel->collider)) {}
             else if (EnginePhysics::ReadRagdoll(tag, iss, currentDynModel->ragdollSettings)) {}
@@ -689,6 +814,7 @@ void Application::ApplyScene(const std::string& sceneData) {
     // The INDEX_COUNT/START_INDEX/BASE_VERTEX in the file may be stale (from a previous
     // build with different geometry layout). Always use the runtime-computed offsets.
     for (auto& model : models) {
+        if (model.hlod.IsProxy()) model.hasCollision = false;
         auto geom = m_renderer->GetPrimitiveGeometry(model.geometryName.empty()?model.name:model.geometryName);
         if (geom.valid) {
             model.indexCount          = geom.indexCount;
@@ -698,6 +824,8 @@ void Application::ApplyScene(const std::string& sceneData) {
             model.numLODs=geom.numLODs;for(UINT i=0;i<geom.numLODs;++i)model.lods[i]=geom.lods[i];
         }
     }
+    for (auto& model : dynModels)
+        if (model.hlod.IsProxy()) model.hasCollision = false;
 
     for(const auto& volume:loadedVolumes) {
         if(EnginePostProcess::IsLegacyAutomaticCryptVolume(volume)) {
@@ -1341,6 +1469,7 @@ int Application::Run() {
             auto& dynModels = m_renderer->GetDynamicModels();
             bool floorEnabled = false;
             std::vector<Camera::CollisionBox> colBoxes;
+            std::vector<Camera::CollisionBox> precipitationFloors;
 
             for (const auto& model : models) {
                 bool isFloor = (model.name == "Floor" ||
@@ -1351,6 +1480,9 @@ int Application::Run() {
                                 model.name.find("Continent") != std::string::npos);
                 if (isFloor && model.hasCollision && model.visible) {
                     floorEnabled = true;
+                    Camera::CollisionBox bounds;
+                    if (EnginePhysics::PhysicsSystem::Get().GetColliderBounds(model.modelId, bounds.minPoint, bounds.maxPoint))
+                        precipitationFloors.push_back(bounds);
                 } else if (model.visible && model.hasCollision) {
                     Camera::CollisionBox box;
                     float hx = (std::max)(model.scale.x * 0.5f, 0.1f);
@@ -1378,8 +1510,30 @@ int Application::Run() {
             }
 
             auto& rainSys = EngineRain::RainSystem::Get();
-            rainSys.Update(dt, m_camera->GetPosition(), colBoxes);
-            if (rainSys.GetSettings().enabled || rainSys.GetSettings().weather != EngineRain::WeatherPreset::Clear) {
+#if defined(_WIN32)
+            auto& rainPhysics = EnginePhysics::PhysicsSystem::Get();
+            if (rainPhysics.GetScene() && rainSys.GetSettings().enabled && rainSys.GetSettings().surface.enabled) {
+                auto precipitationBounds = colBoxes;
+                precipitationBounds.insert(precipitationBounds.end(), precipitationFloors.begin(), precipitationFloors.end());
+                rainSys.Update(dt, m_camera->GetPosition(), precipitationBounds,
+                    [&](const XMFLOAT3& start, const XMFLOAT3& end, XMFLOAT3& hit, XMFLOAT3& normal) {
+                        const auto delta = XMVectorSubtract(XMLoadFloat3(&end), XMLoadFloat3(&start));
+                        const float distance = XMVectorGetX(XMVector3Length(delta));
+                        if (distance <= .00001f) return false;
+                        XMFLOAT3 direction;
+                        XMStoreFloat3(&direction, delta / distance);
+                        EnginePhysics::RaycastHitInfo result;
+                        if (!rainPhysics.Raycast(start, direction, distance, result)) return false;
+                        hit = result.position;
+                        normal = result.normal;
+                        return true;
+                    });
+            } else
+#endif
+                rainSys.Update(dt, m_camera->GetPosition(), colBoxes);
+            const auto& rainSettings = rainSys.GetSettings();
+            const bool snowing = rainSettings.weather == EngineRain::WeatherPreset::Snow;
+            if (rainSettings.enabled || rainSettings.weather != EngineRain::WeatherPreset::Clear || rainSys.GetWeatherSystem().IsClearing()) {
                 const auto& weather = rainSys.GetWeatherSystem();
                 m_renderer->SetCloudDensity(weather.GetCloudDensity());
                 m_renderer->SetVolumetricFogDensity(weather.GetFogDensity());
@@ -1387,9 +1541,8 @@ int Application::Run() {
                 m_renderer->SetSkyColor(weather.GetSkyColor());
                 m_renderer->SetLightColor(weather.GetLightColor());
                 m_renderer->SetSunElevation(weather.GetSunElevation());
-                float rainIntensity = rainSys.GetSettings().enabled ? rainSys.GetSettings().intensity : 0.0f;
-                m_renderer->SetRainIntensity(rainIntensity);
             }
+            m_renderer->SetRainIntensity(rainSettings.enabled && !snowing ? rainSettings.intensity : 0.f);
             // One real second advances one in-game minute. Use unclamped wall time.
             bool editorTimePaused = false;
 #ifndef ENGINE_RELEASE
@@ -1784,6 +1937,12 @@ int Application::Run() {
 #endif
             // Update PhysX Simulation
             { EngineDebug::ScopedTimer profile(EngineDebug::Subsystem::Physics);EnginePhysics::PhysicsSystem::Get().Update(dt, m_renderer.get(), m_window.get(), m_camera.get()); }
+#if defined(_WIN32)
+            UpdateWaterSurface(*m_renderer);
+            static RainCatchmentSurface rainCatchment;
+            rainCatchment.Update(*m_renderer, EnginePhysics::PhysicsSystem::Get(), realFrameTime,
+                rainSettings.enabled && !snowing ? rainSettings.intensity : 0.f);
+#endif
 
             // Update XPBD Cloth Physics System
             { EngineDebug::ScopedTimer profile(EngineDebug::Subsystem::Physics);EnginePhysics::ClothSystem::Get().Update(dt, m_renderer.get(), m_window.get(), m_camera.get()); }
@@ -2260,6 +2419,7 @@ int Application::Run() {
                         }
 
                         for (size_t i = 0; i < dynModels.size(); ++i) {
+                            if (EnginePhysics::WaterSimulation::Get().IsWaterMesh(dynModels[i].modelId)) continue;
                             float dist = 0.0f;
                             if (pickObject(dynModels[i],dist)) {
                                 if (dist < closestDist) {
@@ -2760,7 +2920,8 @@ int Application::Run() {
                             }
                             ImGui::PopID();
                         }
-                        for(size_t i=0;i<dynModels.size();++i) if(objectFilter.PassFilter(dynModels[i].name.c_str())) {
+                        for(size_t i=0;i<dynModels.size();++i) if(!EnginePhysics::WaterSimulation::Get().IsWaterMesh(dynModels[i].modelId) &&
+                            objectFilter.PassFilter(dynModels[i].name.c_str())) {
                             ImGui::PushID(dynModels[i].modelId);
                             if(ImGui::Selectable(dynModels[i].name.c_str(),s_selectedModelType==2 && s_selectedModelIndex==(int)i)) {
                                 s_selectedModelType=2;s_selectedModelIndex=(int)i;
@@ -2944,6 +3105,26 @@ int Application::Run() {
                                 ImGui::TextWrapped("Play: V near a car to enter/exit. W/S accelerate, brake and reverse; A/D steer; Space handbrake. TAB exits driving and preserves the pose. Chassis mass is in Physics.");
                             }
                             if(EngineUI::DrawGameplayInspector(model.gameplay))sceneDirty=true;
+#if defined(_WIN32)
+                            if (ImGui::CollapsingHeader("Hierarchical LOD")) {
+                                char group[128]{};
+                                std::strncpy(group, model.hlod.group.c_str(), sizeof(group) - 1);
+                                if (ImGui::InputText("HLOD group", group, sizeof(group))) {
+                                    model.hlod.group = group;
+                                    sceneDirty = true;
+                                }
+                                sceneDirty |= ImGui::Checkbox("Use as group proxy", &model.hlod.proxy);
+                                if (model.hlod.proxy)
+                                    sceneDirty |= ImGui::DragFloat("HLOD switch distance (m)", &model.hlod.distance,
+                                        1.f, 5.f, 50000.f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+                                ImGui::TextWrapped("Assign matching group names to the detail meshes and one simplified proxy. Use static geometry for the proxy.");
+                            }
+                            if (model.hlod.IsProxy() && model.hasCollision) {
+                                model.hasCollision = false;
+                                EnginePhysics::PhysicsSystem::Get().ApplyModelPhysics(m_renderer.get(), model.modelId, dynamic);
+                                sceneDirty = true;
+                            }
+#endif
                             if(EngineUI::DrawPrefabInspector(model,*m_renderer)){EnginePhysics::PhysicsSystem::Get().ApplyModelPhysics(m_renderer.get(),model.modelId,dynamic);sceneDirty=true;}
                             ImGui::SetNextItemOpen(true,ImGuiCond_Once);
                             DrawMaterialEditor(model.material,model.albedoIndex,model.normalIndex,model.rmaIndex,model.aoIndex,model.emissiveIndex);
@@ -3088,6 +3269,7 @@ int Application::Run() {
                     }
 
                     for (size_t i = 0; i < dynModels.size(); ++i) {
+                        if (EnginePhysics::WaterSimulation::Get().IsWaterMesh(dynModels[i].modelId)) continue;
                         ImGui::PushID(static_cast<int>(i + 1000)); // offset ID to avoid conflict
                         if (ImGui::TreeNode(dynModels[i].name.c_str())) {
                             bool isSelectedGizmo = (s_selectedModelType == 2 && s_selectedModelIndex == (int)i);
@@ -3503,7 +3685,7 @@ int Application::Run() {
                         m_renderer->SetSunAzimuth(sunAzimuth);
                         sceneDirty = true;
                     }
-                    if (ImGui::SliderFloat("Elevation", &sunElevation, 0.0f, 90.0f, "%.1f°")) {
+                    if (ImGui::SliderFloat("Elevation", &sunElevation, -90.0f, 90.0f, "%.1f°")) {
                         m_renderer->SetSunElevation(sunElevation);
                         sceneDirty = true;
                     }
@@ -3520,6 +3702,69 @@ int Application::Run() {
                     if (ImGui::SliderFloat("Cloud Density", &m_renderer->GetCloudDensity(), 0.0f, 2.0f)) {
                         sceneDirty = true;
                     }
+#if defined(_WIN32)
+                    float sunPower = m_renderer->GetSunIntensity();
+                    float moonPower = m_renderer->GetMoonIntensity();
+                    float moonRadius = m_renderer->GetMoonCloudRadius();
+                    float cloudRange = m_renderer->GetCloudViewDistance();
+                    bool lightsChanged = ImGui::SliderFloat("Sun intensity", &sunPower, 0.f, 5.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                    lightsChanged |= ImGui::SliderFloat("Moon intensity", &moonPower, 0.f, 5.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                    lightsChanged |= ImGui::SliderFloat("Moonlit cloud radius", &moonRadius, 5.f, 120.f, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
+                    lightsChanged |= ImGui::SliderFloat("Cloud view distance", &cloudRange, 1.f, 60.f, "%.1f km", ImGuiSliderFlags_AlwaysClamp);
+                    if (lightsChanged) {
+                        m_renderer->SetCelestialLighting(sunPower, moonPower, moonRadius, cloudRange);
+                        sceneDirty = true;
+                    }
+                    if (ImGui::CollapsingHeader("Water")) {
+                        auto& water = EnginePhysics::WaterSimulation::Get();
+                        auto& settings = water.settings;
+                        bool changed = ImGui::Checkbox("Enable water volume", &settings.enabled);
+                        if (settings.enabled) {
+                            float center[] = {settings.x, settings.y, settings.z};
+                            if (ImGui::DragFloat3("Center / water level (m)", center, .1f)) {
+                                settings.x = center[0];
+                                settings.y = center[1];
+                                settings.z = center[2];
+                                changed = true;
+                            }
+                            changed |= ImGui::SliderFloat("Width (m)", &settings.width, 4.f, 256.f);
+                            changed |= ImGui::SliderFloat("Length (m)", &settings.length, 4.f, 256.f);
+                            changed |= ImGui::SliderFloat("Depth (m)", &settings.depth, .25f, 100.f);
+                            changed |= ImGui::SliderFloat("Density (kg/m3)", &settings.density, 500.f, 1500.f);
+                            changed |= ImGui::SliderFloat("Water drag", &settings.drag, 0.f, 5.f);
+                            changed |= ImGui::SliderFloat("Current X (m/s)", &settings.currentX, -5.f, 5.f);
+                            changed |= ImGui::SliderFloat("Current Z (m/s)", &settings.currentZ, -5.f, 5.f);
+                            changed |= ImGui::SliderFloat("Wave amplitude (m)", &settings.waves, 0.f, .5f);
+                        }
+                        if (changed) {
+                            settings.Sanitize();
+                            water.ResetWaves();
+                            sceneDirty = true;
+                        }
+                    }
+                    if (ImGui::CollapsingHeader("Rainwater collection")) {
+                        auto& water = EnginePhysics::WaterSimulation::Get();
+                        auto& settings = water.settings;
+                        bool changed = ImGui::Checkbox("Collect rain in depressions", &settings.collectRain);
+                        if (settings.collectRain) {
+                            float scan[] = {settings.catchX, settings.catchTop, settings.catchZ};
+                            if (ImGui::DragFloat3("Scan center X / top Y / center Z (m)", scan, .1f)) {
+                                settings.catchX = scan[0];
+                                settings.catchTop = scan[1];
+                                settings.catchZ = scan[2];
+                                changed = true;
+                            }
+                            changed |= ImGui::SliderFloat("Catchment width (m)", &settings.catchWidth, 2.f, 64.f);
+                            changed |= ImGui::DragFloat("Rain rate at full intensity (mm/h)", &settings.rainRate, .5f, 0.f, 120.f);
+                            changed |= ImGui::DragFloat("Evaporation (mm/h)", &settings.evaporationRate, .05f, 0.f, 5.f);
+                            if (ImGui::Button("Rescan geometry and drain")) ++water.sceneRevision;
+                        }
+                        if (changed) {
+                            settings.Sanitize();
+                            sceneDirty = true;
+                        }
+                    }
+#endif
 
                     ImGui::End();
                     
@@ -3816,15 +4061,24 @@ int Application::Run() {
                                 }
 
                                 ImGui::Separator();
-                                // Screen Space Global Illumination
                                 bool ssgi = m_renderer->IsSSGIEnabled();
-                                if (ImGui::Checkbox("Global illumination (SSGI / DXR bounce)", &ssgi)) {
+                                if (ImGui::Checkbox("Global illumination (SSGI / RTGI)", &ssgi)) {
                                     m_renderer->SetSSGIEnabled(ssgi);
+                                    sceneDirty = true;
                                 }
                                 if (ssgi) {
                                     float ssgiInt = m_renderer->GetSSGIIntensity();
                                     if (ImGui::SliderFloat("Indirect light intensity", &ssgiInt, 0.0f, 3.0f, "%.2f")) {
                                         m_renderer->SetSSGIIntensity(ssgiInt);
+                                        sceneDirty = true;
+                                    }
+                                    int samples = m_renderer->GetRTGISamples();
+                                    int bounces = m_renderer->GetRTGIBounces();
+                                    bool qualityChanged = ImGui::SliderInt("RTGI rays per pixel", &samples, 1, 8, "%d", ImGuiSliderFlags_AlwaysClamp);
+                                    qualityChanged |= ImGui::SliderInt("RTGI diffuse bounces", &bounces, 1, 3, "%d", ImGuiSliderFlags_AlwaysClamp);
+                                    if (qualityChanged) {
+                                        m_renderer->SetRTGIQuality(samples, bounces);
+                                        sceneDirty = true;
                                     }
                                 }
 
@@ -4000,6 +4254,7 @@ int Application::Run() {
                                 ImGui::Text("LOD Configuration:");
 
                                 float lodMul = m_renderer->GetLODDistanceMultiplier();
+                                ImGui::Text("Active HLOD groups: %zu", m_renderer->GetActiveHlodGroups());
                                 if (ImGui::SliderFloat("LOD Distance Scale", &lodMul, 0.25f, 3.0f, "%.2fx")) {
                                     m_renderer->SetLODDistanceMultiplier(lodMul);
                                 }
@@ -4205,17 +4460,24 @@ int Application::Run() {
                         auto& rainSys = EngineRain::RainSystem::Get();
                         auto& settings = rainSys.GetSettings();
                         auto& stats = rainSys.GetDebugStats();
+                        const bool snowPreset = settings.weather == EngineRain::WeatherPreset::Snow;
+                        sceneDirty |= ImGui::SliderFloat("Air temperature (C)", &settings.temperatureC,
+                            -80.f, 60.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+                        sceneDirty |= ImGui::Checkbox("Automatic precipitation type", &settings.automaticPrecipitation);
 
                         // 1. Main Controls
-                        ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "Rain");
-                        ImGui::Checkbox("Enable Rain", &settings.enabled);
+                        ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "%s", snowPreset ? "Snow" : "Rain");
+                        sceneDirty |= ImGui::Checkbox("Enable precipitation", &settings.enabled);
 
-                        ImGui::SliderFloat("Rain Intensity", &settings.intensity, 0.0f, 5.0f, "%.2f");
+                        sceneDirty |= ImGui::SliderFloat("Intensity", &settings.intensity, 0.0f, snowPreset ? 1.5f : 5.f, "%.2f");
                         
-                        settings.useCustomParticleCount = true;
-                        ImGui::SliderInt("Rain Particles", &settings.particleCount, 1000, 100000);
-                        ImGui::SliderFloat("Rain Area", &settings.areaRadius, 10.0f, 200.0f, "%.1f m");
-                        ImGui::SliderFloat("Drop Speed", &settings.fallSpeed, 1.0f, 100.0f, "%.1f");
+                        if (ImGui::SliderInt("Particle count", &settings.particleCount, 1000, 100000)) {
+                            settings.useCustomParticleCount = true;
+                            sceneDirty = true;
+                        }
+                        sceneDirty |= ImGui::SliderFloat("Precipitation radius", &settings.areaRadius, 10.0f, 200.0f, "%.1f m");
+                        sceneDirty |= ImGui::SliderFloat("Fall speed", &settings.fallSpeed, snowPreset ? .2f : 1.f,
+                            snowPreset ? 8.f : 100.f, "%.1f m/s");
 
                         // 2. Wind Section
                         ImGui::Spacing();
@@ -4233,7 +4495,7 @@ int Application::Run() {
                         ImGui::Spacing();
                         ImGui::SeparatorText("Surface");
                         ImGui::Checkbox("Surface Interaction", &settings.surface.enabled);
-                        if (settings.surface.enabled) {
+                        if (settings.surface.enabled && !snowPreset) {
                             ImGui::Checkbox("Enable Wetness", &settings.surface.wetnessEnabled);
                             if (settings.surface.wetnessEnabled) {
                                 ImGui::SliderFloat("Wetness Strength", &settings.surface.wetnessStrength, 0.0f, 1.0f, "%.2f");
@@ -4258,11 +4520,13 @@ int Application::Run() {
                         }
 
                         // 4. Camera Drops Section
-                        ImGui::Spacing();
-                        ImGui::SeparatorText("Camera");
-                        ImGui::Checkbox("Camera Rain Drops", &settings.cameraDrops.enabled);
-                        if (settings.cameraDrops.enabled) {
-                            ImGui::SliderFloat("Camera Drop Intensity", &settings.cameraDrops.intensity, 0.0f, 1.0f, "%.2f");
+                        if (!snowPreset) {
+                            ImGui::Spacing();
+                            ImGui::SeparatorText("Camera");
+                            ImGui::Checkbox("Camera Rain Drops", &settings.cameraDrops.enabled);
+                            if (settings.cameraDrops.enabled) {
+                                ImGui::SliderFloat("Camera Drop Intensity", &settings.cameraDrops.intensity, 0.0f, 1.0f, "%.2f");
+                            }
                         }
 
                         // 5. Quality Section
@@ -4270,9 +4534,10 @@ int Application::Run() {
                         ImGui::SeparatorText("Quality");
                         const char* qualityNames[] = { "Low", "Medium", "High", "Ultra" };
                         int currentQ = static_cast<int>(settings.quality);
-                        if (ImGui::Combo("Rain Quality", &currentQ, qualityNames, IM_ARRAYSIZE(qualityNames))) {
+                        if (ImGui::Combo("Precipitation quality", &currentQ, qualityNames, IM_ARRAYSIZE(qualityNames))) {
                             settings.quality = static_cast<EngineRain::RainQuality>(currentQ);
                             settings.useCustomParticleCount = false;
+                            sceneDirty = true;
                         }
 
                         // 6. Preset System Section
@@ -4280,22 +4545,32 @@ int Application::Run() {
                         ImGui::SeparatorText("Presets");
                         if (ImGui::Button("Clear", ImVec2(70, 26))) {
                             rainSys.SetWeatherPreset(EngineRain::WeatherPreset::Clear);
+                            sceneDirty = true;
                         }
                         ImGui::SameLine();
                         if (ImGui::Button("Light Rain", ImVec2(85, 26))) {
                             rainSys.SetWeatherPreset(EngineRain::WeatherPreset::LightRain);
+                            sceneDirty = true;
                         }
                         ImGui::SameLine();
                         if (ImGui::Button("Rain", ImVec2(65, 26))) {
                             rainSys.SetWeatherPreset(EngineRain::WeatherPreset::Rain);
+                            sceneDirty = true;
                         }
                         ImGui::SameLine();
                         if (ImGui::Button("Heavy Rain", ImVec2(85, 26))) {
                             rainSys.SetWeatherPreset(EngineRain::WeatherPreset::HeavyRain);
+                            sceneDirty = true;
                         }
                         ImGui::SameLine();
                         if (ImGui::Button("Storm", ImVec2(65, 26))) {
                             rainSys.SetWeatherPreset(EngineRain::WeatherPreset::Storm);
+                            sceneDirty = true;
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::Button("Snow", ImVec2(65, 26))) {
+                            rainSys.SetWeatherPreset(EngineRain::WeatherPreset::Snow);
+                            sceneDirty = true;
                         }
 
                         // 7. Debug Visualization Section
@@ -4314,6 +4589,7 @@ int Application::Run() {
                         ImGui::Separator();
                         ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Active Particles: %d", stats.activeParticles);
                         ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Active Splashes: %d", stats.activeSplashes);
+                        ImGui::Text("Active runoff trails: %d", stats.activeRunoffs);
                         ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f), "Collision Hits/sec: %d", stats.collisionHitsPerSec);
                         ImGui::TextColored(ImVec4(0.5f, 0.8f, 1.0f, 1.0f), "Sim Time: %.3f ms | Render: %.3f ms", stats.simulationTimeMs, stats.renderTimeMs);
                         ImGui::Text("Wind: (%.1f, %.1f, %.1f) m/s", stats.currentWind.x, stats.currentWind.y, stats.currentWind.z);
@@ -4350,7 +4626,7 @@ int Application::Run() {
                             auto& rainSys = EngineRain::RainSystem::Get();
                             auto& rSettings = rainSys.GetSettings();
                             auto& rStats = rainSys.GetDebugStats();
-                            if (rSettings.enabled && rSettings.intensity > 0.05f) {
+                            if (rSettings.enabled && rSettings.weather != EngineRain::WeatherPreset::Snow && rSettings.intensity > 0.05f) {
                                 s_prevRainVibrating = true;
                                 if (rStats.isLightningActive) {
                                     dualSense.PlayRumble(0.7f, 0.4f, 0.2f);

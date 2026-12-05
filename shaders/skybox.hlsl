@@ -4,9 +4,10 @@ cbuffer SkyboxConstantBuffer : register(b0)
     float4 LightColor;
     float4 LightDir;
     float4 SkyColor;
+    float4 Celestial;
 };
 
-#define PI 3.14159265359
+#include "celestial_common.hlsl"
 
 struct VSInput
 {
@@ -42,25 +43,12 @@ PSOutput PSMain(PSInput input)
     float t = saturate(dir.y);
     float tPow = pow(t, 0.6f);
 
-    // Определяем день/ночь по положению солнца и яркости
     float sunElev = -LightDir.y;
     float intensity = dot(LightColor.rgb, float3(0.333f, 0.333f, 0.333f));
-    if (intensity <= 0.0001f) {
-        PSOutput output;
-        output.color = float4(0.0f, 0.0f, 0.0f, 1.0f);
-        output.velocity = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        return output;
-    }
-
     float cloudDensity = LightColor.w;
     float overcast = saturate((cloudDensity - 0.85f) / 1.60f);
-
-    float nightWeight = saturate((0.15f - intensity) * 10.0f);
-    if (sunElev < 0.0f) {
-        nightWeight = max(nightWeight, saturate(-sunElev * 5.0f));
-    }
+    float nightWeight = NightMoonVisibility(LightDir.xyz);
     float nonNightWeight = (1.0f - nightWeight) * saturate(sunElev * 5.0f + 0.1f);
-
     // Базовый цвет неба (управляется через SkyColor, LightColor и Overcast)
     float3 nightHorizon = float3(0.012f, 0.024f, 0.055f) * min(intensity * 3.0f, 1.0f);
     float3 nightZenith = float3(0.004f, 0.008f, 0.020f) * min(intensity * 3.0f, 1.0f);
@@ -88,7 +76,7 @@ PSOutput PSMain(PSInput input)
     float horizonGlow=exp(-max(dir.y,0)*4.0f);
     float3 coolTwilight=lerp(float3(.075f,.095f,.18f),float3(.035f,.065f,.15f),tPow);
     float3 duskSky=coolTwilight*lerp(.55f,1.0f,saturate(towardSun*.5f+.5f));
-    duskSky+=float3(.65f,.22f,.065f)*warmLobe*horizonGlow*(1-overcast*.65f);
+    duskSky+=float3(.65f,.22f,.065f)*warmLobe*horizonGlow*(1-overcast*.65f) * Celestial.x;
     skyGradient=lerp(skyGradient,duskSky,dusk);
 
     float bodyDot = dot(dir, lightDir);
@@ -107,43 +95,7 @@ PSOutput PSMain(PSInput input)
         celestialGlow += LightColor.rgb * lerp(15.0f, 1.8f, overcast) * disk * nonNightWeight;
     }
     
-    if (nightWeight > 0.05f && intensity > 0.005f)
-    {
-        // Ночная Луна и лунный ореол
-        float moonScatter = exp(-bodyDist * 3.5f);
-        celestialGlow += LightColor.rgb * float3(0.5f, 0.7f, 1.0f) * moonScatter * 0.6f * nightWeight;
-        float moonHalo = exp(-bodyDist * 12.0f);
-        celestialGlow += LightColor.rgb * float3(0.6f, 0.8f, 1.0f) * moonHalo * 0.8f * nightWeight;
-        float moonDisk = smoothstep(0.9982f, 0.9992f, bodyDot);
-        celestialGlow += LightColor.rgb * 4.0f * moonDisk * nightWeight;
-    }
-
-    // Звёзды (только ночью, выше горизонта)
-    float3 starColor = float3(0.0f, 0.0f, 0.0f);
-    if (nightWeight > 0.01f && dir.y > 0.02f)
-    {
-        float yaw = atan2(dir.x, dir.z);
-        float pitch = asin(clamp(dir.y, -1.0f, 1.0f));
-        float cellsX = 400.0f, cellsY = 150.0f;
-        float2 gridPos = float2(yaw / (2.0f * PI) * cellsX, (pitch / PI + 0.5f) * cellsY);
-        float2 cellId = floor(gridPos);
-        float2 cellUv = frac(gridPos);
-        float starHash = frac(sin(dot(cellId, float2(12.9898f, 78.233f))) * 43758.5453f);
-        if (starHash > 0.995f)
-        {
-            float2 starPos = float2(frac(starHash * 34.56f), frac(starHash * 78.91f));
-            starPos = clamp(starPos, 0.2f, 0.8f);
-            float dist = length(cellUv - starPos);
-            float starIntensity = smoothstep(0.04f, 0.0f, dist) * lerp(0.3f, 1.0f, frac(starHash * 987.65f));
-            float colorHash = frac(starHash * 123.45f);
-            float3 sCol = lerp(float3(0.6f, 0.8f, 1.0f), float3(1.0f, 0.95f, 0.85f), colorHash);
-            starColor += starIntensity * sCol * nightWeight;
-        }
-    }
-
-    // Смешиваем всё
-    float3 finalSky = skyGradient + celestialGlow + starColor;
-
+    float3 finalSky = skyGradient + celestialGlow + MoonRadiance(dir, LightDir.xyz, Celestial.y);
     // Защита от NaN
     if (!any(isfinite(finalSky))) finalSky = float3(0.05f, 0.1f, 0.2f);
     finalSky = max(0.0f, finalSky);

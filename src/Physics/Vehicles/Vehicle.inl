@@ -37,8 +37,16 @@ int PhysicsSystem::VehicleGear(uint32_t id)const{auto i=m_vehicles.find(id);retu
 float PhysicsSystem::VehicleSlip(uint32_t id)const{auto i=m_vehicles.find(id);if(i==m_vehicles.end()||!i->second.dynamics)return 0;float slip=0;for(float s:i->second.dynamics->slips)slip=(std::max)(slip,std::abs(s));return slip;}
 void PhysicsSystem::SimulateStep(float dt,Renderer* renderer){
     if(!m_scene||!std::isfinite(dt)||dt<=0)return;
-    if(m_vehicles.empty()){m_scene->simulate(dt);m_scene->fetchResults(true);return;}
-    AdvanceVehicleScene(*m_scene,dt,[&](float h){StepVehicles(h,renderer);});
+    if(m_vehicles.empty()){
+        EngineAnim::Ragdoll::StepAll(dt);
+        StepWater(dt);
+        m_scene->simulate(dt);m_scene->fetchResults(true);return;
+    }
+    AdvanceVehicleScene(*m_scene,dt,[&](float h){
+        EngineAnim::Ragdoll::StepAll(h);
+        StepVehicles(h,renderer);
+        StepWater(h);
+    });
 }
 void PhysicsSystem::StepVehicles(float dt,Renderer* renderer){
     using namespace physx;

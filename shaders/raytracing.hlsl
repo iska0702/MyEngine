@@ -1,6 +1,7 @@
 #include "lighting_types.hlsl"
 #include "pbr_common.hlsl"
 #include "environment_common.hlsl"
+#include "water_common.hlsl"
 
 struct MaterialData {
     uint albedoIndex;
@@ -62,11 +63,13 @@ struct RaytracingConstants {
     float pad2;
     uint numPointLights;
     uint numSpotLights;
-    float2 lightPadding;
+    uint giSamples;
+    uint giBounces;
     PointLightData pointLights[16];
     SpotLightData spotLights[16];
     row_major float4x4 giPreviousViewProjection;
     float4 giPreviousCamera;
+    float4 celestial;
 };
 
 struct Vertex {
@@ -79,6 +82,7 @@ RaytracingAccelerationStructure Scene : register(t0);
 RWTexture2D<float4> RenderTarget : register(u0);
 RWTexture2D<float> SpecularHitDistance : register(u1);
 RWTexture2D<float4> DiffuseGI : register(u2);
+static const uint DiffuseSegmentDepth = 3;
 ConstantBuffer<RaytracingConstants> Constants : register(b0);
 StructuredBuffer<Vertex> Vertices : register(t1);
 ByteAddressBuffer Indices : register(t2);
@@ -125,11 +129,16 @@ float3 SampleCosineHemisphere(float3 N, inout uint seed) {
     return normalize(tangent * H.x + bitangent * H.y + N * H.z);
 }
 
-float3 GetSkyColor(float3 dir){return EnvironmentSky(dir,Constants.lightDir.xyz,Constants.lightColor.rgb,true);}
+#include "celestial_common.hlsl"
+
+float3 GetSkyColor(float3 dir){
+    return EnvironmentSky(dir,Constants.lightDir.xyz,Constants.lightColor.rgb,true)
+        + MoonRadiance(dir,Constants.lightDir.xyz,Constants.celestial.x);
+}
 
 #include "cloud_common.hlsl"
 
-float3 EvaluateLocalLights(float3 position, float3 normal, float3 view, float3 albedo, float roughness, float metallic,float reflectance) {
+float3 EvaluateLocalLights(float3 position, float3 normal, float3 view, float3 albedo, float roughness, float metallic,float reflectance, bool diffuseOnly = false) {
     float3 result=0;
     float3 f0=lerp(0.04f.xxx,albedo,metallic);
     uint points=min(Constants.numPointLights,16u), spots=min(Constants.numSpotLights,16u);
@@ -156,7 +165,10 @@ float3 EvaluateLocalLights(float3 position, float3 normal, float3 view, float3 a
             if(shadow.hit)continue;
         }
         float ratio=distance/range;float fade=saturate(1-pow(ratio,4));float attenuation=fade*fade/(distance*distance+1);
-        result+=EvaluateDirectBRDF(normal,view,direction,albedo,roughness,metallic,reflectance)*color*(intensity*attenuation*cone);
+        float3 response = diffuseOnly
+            ? albedo * (1 - metallic) * (1 - MaterialF0(albedo, metallic, reflectance)) * (nl / PI)
+            : EvaluateDirectBRDF(normal,view,direction,albedo,roughness,metallic,reflectance);
+        result += response * color * (intensity * attenuation * cone);
     }
     return result;
 }
@@ -188,6 +200,7 @@ void RayGen()
         float3 accumulatedRadiance = 0;
         float accumulatedSpecularDistance = 0;
         uint specularDistanceSamples = 0;
+        bool primaryHit = false;
         const int sampleCount = clamp(Constants.samplesPerPixel, 1, 8);
         [loop] for (int sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex) {
         uint seed = Hash(launchIndex.x + launchIndex.y * (uint)dims.x) ^ Hash((uint)Constants.frameIndex) ^ Hash((uint)sampleIndex + 17u);
@@ -210,9 +223,12 @@ void RayGen()
 
             if (!hitPayload.isHit)
             {
-                radiance += throughput * EnvironmentSky(curRay.Direction,Constants.lightDir.xyz,Constants.lightColor.rgb,bounce==0);
+                float3 sky = bounce == 0 ? GetSkyColor(curRay.Direction)
+                    : EnvironmentSky(curRay.Direction,Constants.lightDir.xyz,Constants.lightColor.rgb,false);
+                radiance += throughput * sky;
                 break;
             }
+            if (bounce == 0) primaryHit = true;
             if(bounce==1&&firstBounceSpecular)firstSpecularDistance=length(hitPayload.hitPos-curRay.Origin);
 
             // Direct light from sun with shadow ray
@@ -278,7 +294,8 @@ void RayGen()
             ++specularDistanceSamples;
         }
         }
-        RenderTarget[launchIndex] = float4(clamp(accumulatedRadiance / sampleCount, 0.0f, 16.0f), 1.0f);
+        // Keep the skybox and its volumetric cloud layer for unobstructed primary rays.
+        RenderTarget[launchIndex] = float4(clamp(accumulatedRadiance / sampleCount, 0.0f, 16.0f), primaryHit ? 1.0f : 0.0f);
         SpecularHitDistance[launchIndex] = specularDistanceSamples > 0 ? accumulatedSpecularDistance / specularDistanceSamples : 0;
         return;
     }
@@ -378,12 +395,18 @@ void ClosestHit(inout RayPayload payload, in BuiltInTriangleIntersectionAttribut
     float3 normal = v0.normal * barycentrics.x + v1.normal * barycentrics.y + v2.normal * barycentrics.z;
     float3 hitPos = v0.position * barycentrics.x + v1.position * barycentrics.y + v2.position * barycentrics.z;
     normal = normalize(mul(normal, (float3x3)WorldToObject3x4()));
+    float3 geometricNormal = mul(cross(v1.position - v0.position, v2.position - v0.position),
+                                 (float3x3)WorldToObject3x4());
+    float geometricLengthSq = dot(geometricNormal, geometricNormal);
+    geometricNormal = geometricLengthSq > 1e-16f ? geometricNormal * rsqrt(geometricLengthSq) : normal;
+    if (dot(geometricNormal, WorldRayDirection()) > 0) geometricNormal = -geometricNormal;
 
     // UV generation from vertex data
     float2 uv0 = float2(v0.color.z, v0.color.w);
     float2 uv1 = float2(v1.color.z, v1.color.w);
     float2 uv2 = float2(v2.color.z, v2.color.w);
-    if (md.pad.x < 0.5f) {
+    const bool waterSurface = ((uint)md.pad.x & 2u) != 0;
+    if (((uint)md.pad.x & 1u) == 0) {
         uv0 = ProjectedMeshUV(v0.position, v0.normal);
         uv1 = ProjectedMeshUV(v1.position, v1.normal);
         uv2 = ProjectedMeshUV(v2.position, v2.normal);
@@ -432,6 +455,8 @@ void ClosestHit(inout RayPayload payload, in BuiltInTriangleIntersectionAttribut
     metallic = clamp(metallic, 0.0f, 1.0f);
 
     float3 worldPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
+    if (waterSurface)
+        normal = WaterRippleNormal(normal, worldPos.xz, Constants.cloudTime, Constants.celestial.w, RayTCurrent() * .0015f);
 
     // Rain Wetness, Vertical Water Flow Streams & Puddles in Ray Tracing
     float upwardExposure = saturate(normal.y + 0.35f);
@@ -559,17 +584,19 @@ void ClosestHit(inout RayPayload payload, in BuiltInTriangleIntersectionAttribut
     float spec = pow(specAngle, specPower) * (1.0f - roughness);
     float3 specular = spec * Constants.lightColor.rgb * totalShadow * md.reflectance;
 
-    // Physical Hemisphere Ambient derived directly from Sky irradiance
-    float hemi = saturate(normal.y * 0.5f + 0.5f);
-    float3 skyZenith = GetSkyColor(float3(0.0f, 1.0f, 0.0f));
-    float3 groundBounce = GetSkyColor(float3(0.0f, -1.0f, 0.0f)) * 0.35f;
-    float3 hemiAmbient = lerp(groundBounce, skyZenith, hemi) * 0.45f;
     float ambientCloudMod = lerp(0.70f, 1.0f, cloudShadow);
     float3 f0=MaterialF0(albedo,metallic,md.reflectance);
     float3 diffuseAlbedo=albedo*(1-metallic)*(1-f0);
     float3 ambient=DiffuseEnvironment(normal,diffuseAlbedo,Constants.lightDir.xyz,Constants.lightColor.rgb)*ao*ambientCloudMod;
-    // Terminal GI rays return direct lighting only: no unoccluded ambient leaks through walls.
-    if(payload.recursionDepth==3)ambient=0;
+    // Each diffuse segment returns only direct radiance and the next surface.
+    // The outer loop continues the path without nesting more TraceRay calls.
+    if (payload.recursionDepth == DiffuseSegmentDepth) {
+        float3 radiance = diffuseAlbedo * (diff / PI) * Constants.lightColor.rgb * totalShadow + emission;
+        radiance += EvaluateLocalLights(worldPos, normal, viewDir, albedo, roughness, metallic, md.reflectance, true);
+        payload.color = float4(all(isfinite(radiance)) ? clamp(radiance, 0.f, 16.f) : 0.f, 1.f);
+        payload.hitNormal = geometricNormal;
+        return;
+    }
     if(payload.recursionDepth==0&&Constants.pad1>0){
         uint seed=Hash(DispatchRaysIndex().x+DispatchRaysIndex().y*DispatchRaysDimensions().x);
         // Vary samples only when temporal history is available to accumulate them.
@@ -577,18 +604,36 @@ void ClosestHit(inout RayPayload payload, in BuiltInTriangleIntersectionAttribut
         float3 incident=0;
         // Stratified cosine samples cover the hemisphere without random clumps.
         // Keep the pattern stable in world lighting when temporal AA/RR is disabled.
-        const uint giSamples=8;
+        const uint giSamples = clamp(Constants.giSamples, 1u, 8u);
+        const uint giBounces = clamp(Constants.giBounces, 1u, 3u);
         float rotation=RandomFloat(seed);
         float3 up=abs(normal.z)<.999f?float3(0,0,1):float3(1,0,0);
         float3 tangent=normalize(cross(up,normal));float3 bitangent=cross(normal,tangent);
-        [unroll]for(uint sample=0;sample<giSamples;++sample){
+        [loop]for(uint sample=0;sample<giSamples;++sample){
             float radial=(float(sample)+.5f)/float(giSamples);
             float angle=2*PI*frac(rotation+float(sample)*.61803398875f);
             float3 direction=normalize(tangent*(sqrt(radial)*cos(angle))+bitangent*(sqrt(radial)*sin(angle))+normal*sqrt(1-radial));
-            RayDesc giRay;giRay.Origin=worldPos+normal*.01f;giRay.Direction=direction;giRay.TMin=.002f;giRay.TMax=2000;
-            RayPayload gi;gi.color=0;gi.recursionDepth=3;gi.isHit=false;
-            TraceRay(Scene,RAY_FLAG_FORCE_OPAQUE,0xFF,0,0,0,giRay,gi);
-            incident+=min(gi.isHit?gi.color.rgb:EnvironmentSky(direction,Constants.lightDir.xyz,Constants.lightColor.rgb,false),2.f);
+            if (dot(direction, geometricNormal) <= 0) continue;
+            RayDesc giRay;giRay.Origin=worldPos+geometricNormal*.01f;giRay.Direction=direction;giRay.TMin=.002f;giRay.TMax=2000;
+            float3 throughput = 1.f;
+            float3 sampleRadiance = 0.f;
+            [loop] for (uint bounce = 0; bounce < giBounces; ++bounce) {
+                RayPayload gi = (RayPayload)0;
+                gi.recursionDepth = DiffuseSegmentDepth;
+                TraceRay(Scene, RAY_FLAG_FORCE_OPAQUE, 0xFF, 0, 0, 0, giRay, gi);
+                if (!gi.isHit) {
+                    sampleRadiance += throughput * EnvironmentSky(giRay.Direction, Constants.lightDir.xyz, Constants.lightColor.rgb, false);
+                    break;
+                }
+                sampleRadiance += throughput * gi.color.rgb;
+                if (bounce + 1 == giBounces) break;
+                float3 giF0 = MaterialF0(gi.hitAlbedo, gi.hitMetallic, gi.hitReflectance);
+                throughput *= saturate(gi.hitAlbedo * (1 - gi.hitMetallic) * (1 - giF0));
+                if (max(throughput.r, max(throughput.g, throughput.b)) < .015f) break;
+                giRay.Origin = gi.hitPos + gi.hitNormal * .01f;
+                giRay.Direction = SampleCosineHemisphere(gi.hitNormal, seed);
+            }
+            incident += min(sampleRadiance, 12.f);
         }
         ambient=diffuseAlbedo*(incident/float(giSamples))*ao*Constants.pad1;
         if(Constants.pad2>.5f){
@@ -599,7 +644,7 @@ void ClosestHit(inout RayPayload payload, in BuiltInTriangleIntersectionAttribut
                 float4 history=GIHistory.Load(int3(previousPixel,0));
                 float expectedDistance=length(worldPos-Constants.giPreviousCamera.xyz);
                 if(history.a>0 && abs(history.a-expectedDistance)<max(.025f,expectedDistance*.003f) && all(isfinite(history)))
-                    ambient=lerp(ambient,history.rgb,.94f);
+                    ambient=lerp(ambient,history.rgb,.88f);
             }
         }
         DiffuseGI[DispatchRaysIndex().xy]=float4(min(ambient,16.f),RayTCurrent());

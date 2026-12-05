@@ -151,8 +151,8 @@ struct PBRMaterial {
         preset = p;
         switch (p) {
             case MaterialPreset::Water:
-                albedo = { 0.05f, 0.25f, 0.45f };
-                roughness = 0.02f; metallic = 0.0f; reflectance = 0.8f; ior = 1.333f; emission = 0.0f;
+                albedo = { 0.02f, 0.09f, 0.11f };
+                roughness = 0.045f; metallic = 0.0f; reflectance = 0.357f; ior = 1.333f; emission = 0.0f;
                 break;
             case MaterialPreset::Mirror:
                 albedo = { 0.98f, 0.98f, 0.98f };
@@ -356,11 +356,13 @@ struct RaytracingConstants {
     float pad2;
     uint32_t numPointLights = 0;
     uint32_t numSpotLights = 0;
-    XMFLOAT2 lightPadding = {};
+    uint32_t giSamples = 4;
+    uint32_t giBounces = 2;
     PointLightData pointLights[MAX_POINT_LIGHTS] = {};
     SpotLightData spotLights[MAX_SPOT_LIGHTS] = {};
     XMFLOAT4X4 giPreviousViewProjection = {};
     XMFLOAT4 giPreviousCamera = {};
+    XMFLOAT4 celestial = {};
 };
 
 } // namespace EngineRender

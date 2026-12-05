@@ -223,6 +223,14 @@ bool AnimationSystem::DrawRagdollInspector(Renderer* renderer,uint32_t modelId){
     changed|=ImGui::DragFloat("Ragdoll linear damping",&settings.linearDamping,.02f,0,20,"%.2f",ImGuiSliderFlags_AlwaysClamp);
     changed|=ImGui::Checkbox("Ragdoll gravity",&settings.gravity);
     changed|=ImGui::Checkbox("Ragdoll continuous collision",&settings.ccd);
+    changed |= ImGui::Checkbox("Active ragdoll reactions", &settings.activeRagdoll);
+    if (settings.activeRagdoll) {
+        changed |= ImGui::SliderFloat("Muscle strength", &settings.muscleStrength, .1f, 2.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::SliderFloat("Brace duration (s)", &settings.braceTime, .1f, 1.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::SliderFloat("Impact threshold (m/s)", &settings.impactThreshold, 1.f, 12.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::TextWrapped("Map hips, feet and hands for balancing and bracing.");
+        if (character->ragdoll.Active()) ImGui::Text("Reaction: %s", character->ragdoll.ResponseName());
+    }
     if(changed){settings.Sanitize();if(character->ragdoll.Active())character->ragdoll.ApplySettings(settings);}
     if(character->ragdoll.Active()){
         static DirectX::XMFLOAT3 impulse={0,25,0};ImGui::DragFloat3("Ragdoll impulse (N s)",&impulse.x,1);

@@ -41,6 +41,7 @@ std::string LevelData::Serialize() const {
     ss << "LEVEL_NAME " << levelName << "\n";
     ss << "AUTHOR " << author << "\n";
     ss << "DESCRIPTION " << description << "\n\n";
+    EnginePhysics::WriteWater(ss, water);
 
     // Player Spawn
     ss << "# Player Spawn Point\n";
@@ -122,6 +123,7 @@ std::string LevelData::Serialize() const {
         EnginePhysics::WriteRagdoll(ss, e.ragdollSettings);
         EnginePhysics::WriteVehicle(ss, e.vehicle);
         EngineScene::WriteGameplay(ss, e.gameplay);
+        EngineRender::WriteHlod(ss, e.hlod);
         ss << "PHYSICS_BODY " << e.physicsBodyType << "\n";
         ss << "PHYSICS_SHAPE " << e.physicsShapeType << "\n";
         ss << "PHYSICS_MASS " << e.physicsMass << "\n";
@@ -140,6 +142,7 @@ bool LevelData::Deserialize(const std::string& text) {
     if (text.empty()) return false;
 
     entities.clear();
+    water = {};
     pointLights.clear();
     spotLights.clear();
     std::istringstream stream(text);
@@ -172,6 +175,7 @@ bool LevelData::Deserialize(const std::string& text) {
         else if (tag == "LEVEL_NAME") std::getline(iss >> std::ws, levelName);
         else if (tag == "AUTHOR") std::getline(iss >> std::ws, author);
         else if (tag == "DESCRIPTION") std::getline(iss >> std::ws, description);
+        else if (tag == "WATER_VOLUME") EnginePhysics::ReadWater(iss, water);
         else if (tag == "SPAWN_POS") iss >> spawnPosition.x >> spawnPosition.y >> spawnPosition.z;
         else if (tag == "SPAWN_ROT") iss >> spawnRotation.x >> spawnRotation.y >> spawnRotation.z;
         else if (tag == "SPAWN_YAW") iss >> spawnYaw;
@@ -250,6 +254,10 @@ bool LevelData::Deserialize(const std::string& text) {
             else if (tag == "GAMEPLAY") {
                 if (!EngineScene::ReadGameplay(iss, currentEntity.gameplay))
                     throw std::runtime_error("Invalid gameplay settings");
+            }
+            else if (tag == "HLOD") {
+                if (!EngineRender::ReadHlod(iss, currentEntity.hlod))
+                    throw std::runtime_error("Invalid HLOD settings");
             }
             else if (tag == "PHYSICS_BODY") iss >> currentEntity.physicsBodyType;
             else if (tag == "PHYSICS_SHAPE") iss >> currentEntity.physicsShapeType;
@@ -420,6 +428,10 @@ std::string LevelSystem::ResolveLevelPath(const std::string& levelNameOrPath, bo
 void LevelSystem::ApplyLevelToScene(Renderer* renderer, Camera* camera) {
 #ifndef ENGINE_SERVER
     if (renderer) {
+        auto& water = EnginePhysics::WaterSimulation::Get();
+        water.settings = m_currentLevel.water;
+        water.ResetWaves();
+        ++water.sceneRevision;
         auto& models = renderer->GetModels();
         models.clear();
 
@@ -464,6 +476,8 @@ void LevelSystem::ApplyLevelToScene(Renderer* renderer, Camera* camera) {
                     dm.material.emissivePath = e.emissivePath;
                     dm.collider = e.collider; dm.ragdollSettings = e.ragdollSettings;dm.vehicle=e.vehicle;
                     dm.gameplay = e.gameplay;
+                    dm.hlod = e.hlod;
+                    if (dm.hlod.IsProxy()) dm.hasCollision = false;
                     dm.physicsBodyType = e.physicsBodyType;
                     dm.physicsShapeType = e.physicsShapeType;
                     dm.physicsMass = e.physicsMass; dm.physicsLinearDamping = e.physicsLinearDamping; dm.physicsAngularDamping = e.physicsAngularDamping;
@@ -501,6 +515,8 @@ void LevelSystem::ApplyLevelToScene(Renderer* renderer, Camera* camera) {
                     m.material.emissivePath = e.emissivePath;
                     m.collider = e.collider; m.ragdollSettings = e.ragdollSettings;m.vehicle=e.vehicle;
                     m.gameplay = e.gameplay;
+                    m.hlod = e.hlod;
+                    if (m.hlod.IsProxy()) m.hasCollision = false;
                     m.physicsBodyType = e.physicsBodyType;
                     m.physicsShapeType = e.physicsShapeType;
                     m.physicsMass = e.physicsMass; m.physicsLinearDamping = e.physicsLinearDamping; m.physicsAngularDamping = e.physicsAngularDamping;
@@ -674,6 +690,8 @@ void LevelSystem::CycleToNextLevel(Renderer* renderer, Camera* camera) {
 void LevelSystem::SyncSceneToLevelData(Renderer* renderer, Camera* camera) {
 #ifndef ENGINE_SERVER
     if (renderer) {
+        const auto& water = EnginePhysics::WaterSimulation::Get();
+        m_currentLevel.water = water.settings;
         m_currentLevel.entities.clear();
         m_currentLevel.lightDir = renderer->GetLightDir();
         m_currentLevel.lightColor = renderer->GetLightColor();
@@ -715,6 +733,7 @@ void LevelSystem::SyncSceneToLevelData(Renderer* renderer, Camera* camera) {
             e.emissivePath = m.material.emissivePath;
             e.collider = m.collider; e.ragdollSettings = m.ragdollSettings;e.vehicle=m.vehicle;
             e.gameplay = m.gameplay;
+            e.hlod = m.hlod;
             e.physicsBodyType = m.physicsBodyType;
             e.physicsShapeType = m.physicsShapeType;
             e.physicsMass = m.physicsMass; e.physicsLinearDamping = m.physicsLinearDamping; e.physicsAngularDamping = m.physicsAngularDamping;
@@ -727,6 +746,7 @@ void LevelSystem::SyncSceneToLevelData(Renderer* renderer, Camera* camera) {
 
         // Capture dynamic models
         for (const auto& dm : renderer->GetDynamicModels()) {
+            if (water.IsWaterMesh(dm.modelId)) continue;
             LevelEntity e;
             e.name = dm.name;
             e.filepath = dm.filepath;
@@ -747,6 +767,7 @@ void LevelSystem::SyncSceneToLevelData(Renderer* renderer, Camera* camera) {
             e.rmaPath = dm.material.rmaPath; e.aoPath = dm.material.aoPath; e.emissivePath = dm.material.emissivePath;
             e.collider = dm.collider; e.ragdollSettings = dm.ragdollSettings;e.vehicle=dm.vehicle;
             e.gameplay = dm.gameplay;
+            e.hlod = dm.hlod;
             e.physicsBodyType = dm.physicsBodyType; e.physicsShapeType = dm.physicsShapeType;
             e.physicsMass = dm.physicsMass; e.physicsLinearDamping = dm.physicsLinearDamping; e.physicsAngularDamping = dm.physicsAngularDamping; e.physicsFriction = dm.physicsFriction; e.physicsRestitution = dm.physicsRestitution;
             e.physicsEnableGravity = dm.physicsEnableGravity; e.physicsEnableCCD = dm.physicsEnableCCD;

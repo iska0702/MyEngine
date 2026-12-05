@@ -1,4 +1,5 @@
 #pragma once
+#include "Hlod.h"
 #include "DynamicResolution.h"
 #include <array>
 #include <unordered_map>
@@ -110,6 +111,7 @@ public:
         std::string prefabSource;
         std::string prefabNode;
         EngineScene::GameplaySettings gameplay;
+        EngineRender::HlodSettings hlod;
         UINT indexCount;
         UINT startIndexLocation;
         INT baseVertexLocation;
@@ -228,6 +230,7 @@ public:
         std::string prefabSource;
         std::string prefabNode;
         EngineScene::GameplaySettings gameplay;
+        EngineRender::HlodSettings hlod;
         std::string filepath;
         EnginePhysics::CollisionMeshData collisionMesh;
 #if defined(_WIN32)
@@ -394,6 +397,16 @@ public:
     void SetSunElevation(float elevation) { m_sunElevation = elevation; UpdateSunFromAngles(); }
     float GetSunAzimuth() const { return m_sunAzimuth; }
     float GetSunElevation() const { return m_sunElevation; }
+    float GetSunIntensity() const { return m_sunIntensity; }
+    float GetMoonIntensity() const { return m_moonIntensity; }
+    float GetMoonCloudRadius() const { return m_moonCloudRadius; }
+    float GetCloudViewDistance() const { return m_cloudViewDistance; }
+    void SetCelestialLighting(float sun, float moon, float radius, float distance) {
+        if (std::isfinite(sun)) m_sunIntensity = (std::clamp)(sun, 0.f, 5.f);
+        if (std::isfinite(moon)) m_moonIntensity = (std::clamp)(moon, 0.f, 5.f);
+        if (std::isfinite(radius)) m_moonCloudRadius = (std::clamp)(radius, 5.f, 120.f);
+        if (std::isfinite(distance)) m_cloudViewDistance = (std::clamp)(distance, 1.f, 60.f);
+    }
 
     bool m_dxrEnabled = true;
     bool m_rtShadowsEnabled = true;
@@ -445,6 +458,8 @@ public:
     bool m_vsmEnabled = true;
     bool m_ssgiEnabled = true;
     float m_ssgiIntensity = 1.0f;
+    int m_rtgiSamples = 4;
+    int m_rtgiBounces = 2;
 
     std::shared_ptr<Texture> LoadTexture(const std::string& filepath);
     static std::string TextureCacheKey(std::string path){std::replace(path.begin(),path.end(),'\\','/');for(char& c:path)if(c>='A'&&c<='Z')c=char(c-'A'+'a');return path;}
@@ -560,6 +575,12 @@ public:
     bool IsSSGIEnabled() const { return m_ssgiEnabled; }
     void SetSSGIEnabled(bool enabled) { m_ssgiEnabled = enabled; }
     float GetSSGIIntensity() const { return m_ssgiIntensity; }
+    int GetRTGISamples() const { return m_rtgiSamples; }
+    int GetRTGIBounces() const { return m_rtgiBounces; }
+    void SetRTGIQuality(int samples, int bounces) {
+        m_rtgiSamples = (std::clamp)(samples, 1, 8);
+        m_rtgiBounces = (std::clamp)(bounces, 1, 3);
+    }
     void SetSSGIIntensity(float val) { m_ssgiIntensity = std::isfinite(val)?(std::clamp)(val,0.f,3.f):1.f; }
 
     bool m_volumetricFogEnabled = true;
@@ -810,11 +831,13 @@ public:
     void SetDebugLODColor(bool enable) { m_debugLODColor = enable; }
 
     uint32_t GetLOD0Count() const { return m_lod0Count; }
+    size_t GetActiveHlodGroups() const { return m_hlodVisibility.ActiveGroups(); }
     uint32_t GetLOD1Count() const { return m_lod1Count; }
     uint32_t GetLOD2Count() const { return m_lod2Count; }
     uint32_t GetLODCulledCount() const { return m_lodCulledCount; }
 
 private:
+    EngineRender::HlodVisibility m_hlodVisibility;
 #if defined(_WIN32)
     D3D12_RESOURCE_STATES m_mboitMomentsState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
@@ -847,6 +870,7 @@ private:
     void UpdateSunFromAngles();
     float m_sunAzimuth;
     float m_sunElevation;
+    float m_sunIntensity = 1.f, m_moonIntensity = 1.f, m_moonCloudRadius = 55.f, m_cloudViewDistance = 40.f;
 
     struct Decal {
         XMMATRIX worldMatrix;
@@ -1121,7 +1145,8 @@ private:
         float time;
         XMFLOAT3 lightDir;
         float cloudDensity;
-        float padding[40];
+        XMFLOAT4 celestial;
+        float padding[36];
     };
     struct MaterialData {
         UINT albedoIndex;
@@ -1174,6 +1199,7 @@ private:
         XMFLOAT4 lightColor;
         XMFLOAT4 lightDir;
         XMFLOAT4 skyColor;
+        XMFLOAT4 celestial;
     };
     SkyboxConstantBuffer m_skyboxConstantBufferData;
 #if defined(_WIN32)

@@ -33,6 +33,14 @@ vertex PSInput VSStreak(VSInput in [[stage_in]],
 
 fragment float4 PSStreak(PSInput in [[stage_in]],
                          constant RainCB& cb [[buffer(1)]]) {
+    if (in.color.b < 0.5f) {
+        float radius = length(in.uv * 2.0f - 1.0f);
+        float distanceToCamera = length(in.worldPos - cb.g_CameraPosAndTime.xyz);
+        float alpha = (1.0f - smoothstep(0.25f, 1.0f, radius))
+            * smoothstep(0.25f, 0.75f, distanceToCamera) * in.color.a;
+        float3 snowColor = float3(0.76f, 0.85f, 1.0f) * 0.55f + cb.g_LightColorAndIntensity.rgb * 0.6f;
+        return float4(snowColor, saturate(alpha));
+    }
     // 1. Aerodynamic cylindrical teardrop cross-section
     float xDist = (in.uv.x - 0.5f) * 2.0f;
     float r2 = xDist * xDist;
@@ -78,6 +86,12 @@ vertex PSInput VSSplash(VSInput in [[stage_in]],
 
 fragment float4 PSSplash(PSInput in [[stage_in]],
                          constant RainCB& cb [[buffer(1)]]) {
+    if (in.color.r > 2.5f) {
+        float width = 1.0f - smoothstep(0.08f, 0.5f, abs(in.uv.x - 0.5f));
+        float ends = smoothstep(0.f, 0.18f, in.uv.y) * (1.f - smoothstep(.62f, 1.f, in.uv.y));
+        float3 tint = float3(.42f, .54f, .67f) + cb.g_LightColorAndIntensity.rgb * .35f;
+        return float4(tint, saturate(width * ends * (1.f - in.color.g) * in.color.a));
+    }
     float2 centerOffset = in.uv - 0.5f;
     float dist = length(centerOffset) * 2.0f;
     if (dist > 1.0f) discard_fragment();

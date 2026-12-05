@@ -4,6 +4,34 @@ bool Application::RunEditorWorkflowChecks(){
     const std::string original=CaptureScene();
     auto check=[](bool value,const char* message){if(!value)throw std::runtime_error(message);};
     try{
+        {
+            EngineRender::HlodVisibility hlod;
+            auto originalScene = CaptureScene();
+            m_renderer->SpawnCube({0,2,0});
+            auto& models = m_renderer->GetModels();
+            const size_t detail = models.size() - 1;
+            models[detail].hlod = {"workflow cluster", false, 20.f};
+            m_renderer->SpawnCube({0,2,0});
+            const size_t proxy = models.size() - 1;
+            models[proxy].hlod = {"workflow cluster", true, 20.f};
+            ApplyScene(CaptureScene());
+            auto update = [&](float x) { hlod.Update(XMFLOAT3{x,2,0}, models, m_renderer->GetDynamicModels()); };
+            auto visible = [&](size_t index) { return hlod.Visible(models[index].visible, models[index].hlod); };
+            update(3);
+            check(visible(detail) && !visible(proxy), "HLOD details did not render near the camera");
+            update(22);
+            check(!visible(detail) && visible(proxy) && !models[proxy].hasCollision &&
+                models[detail].hasCollision, "HLOD proxy did not replace the render group without replacing collision");
+            update(19);
+            check(visible(proxy), "HLOD hysteresis did not hold the proxy");
+            update(17);
+            check(visible(detail) && !visible(proxy), "HLOD detail did not return on approach");
+            models[proxy].visible = false;
+            update(30);
+            check(visible(detail) && !visible(proxy), "Invalid HLOD proxy hid the detail geometry");
+            ApplyScene(originalScene);
+            std::cout << "[HLOD] PASS: near/far visibility, hysteresis, scene storage and collision preservation\n";
+        }
 #if defined(_WIN32)
         {
             EngineUI::GraphicsAutoTune tune;
@@ -153,6 +181,55 @@ bool Application::RunEditorWorkflowChecks(){
                 check(rain.GetDebugStats().activeSplashes==0,"Disabled rain retained visible splashes");settings.enabled=true;
             }
             std::cout<<"[Rain] PASS: ground impacts and splash pool survive repeated disable/enable\n";
+            settings.surface.splashesEnabled=false;
+            settings.surface.surfaceFlowEnabled=true;
+            settings.wind.direction={1,0,0};
+            settings.wind.speed=12;
+            settings.wind.gustStrength=0;
+            const std::vector<Camera::CollisionBox> wall{{{-.02f,-1,-30},{.02f,30,30}}};
+            const EngineRain::RainSystem::SurfaceTrace wallTrace = [](const XMFLOAT3& from, const XMFLOAT3& to, XMFLOAT3& hit, XMFLOAT3& normal) {
+                if (from.x >= 0 || to.x < 0) return false;
+                const float fraction = -from.x / (to.x-from.x);
+                hit={0,from.y+(to.y-from.y)*fraction,from.z+(to.z-from.z)*fraction};
+                normal={-1,0,0};
+                return hit.y>=0;
+            };
+            int runoffPeak=0;
+            for(int i=0;i<180;++i) {
+                rain.Update(1.f/60,{0,1.6f,0},wall,wallTrace);
+                runoffPeak=(std::max)(runoffPeak,rain.GetDebugStats().activeRunoffs);
+            }
+            check(runoffPeak>0 && rain.GetDebugStats().activeSplashes==0,"Wall runoff did not follow contact surface");
+            settings.surface.surfaceFlowEnabled=false;
+            rain.Update(1.f/60,{0,1.6f,0},wall,wallTrace);
+            check(rain.GetDebugStats().activeRunoffs==0,"Disabled water trails stayed active");
+            std::cout<<"[Rain runoff] PASS: wall contact, independent runoff and disable toggle\n";
+            rain.SetWeatherPreset(EngineRain::WeatherPreset::Snow);
+            const auto snowScene=CaptureScene();
+            rain.SetWeatherPreset(EngineRain::WeatherPreset::Clear);
+            ApplyScene(snowScene);
+            check(settings.weather==EngineRain::WeatherPreset::Snow && settings.enabled &&
+                settings.fallSpeed<3.f && settings.dropWidth>.05f,"Snow preset did not survive scene reload");
+            for(int i=0;i<180;++i)rain.Update(1.f/60,{0,1.6f,0},{});
+            const auto& snowStats=rain.GetDebugStats();
+            check(snowStats.activeParticles>0 && snowStats.activeSplashes==0 && snowStats.currentWetness==0 &&
+                snowStats.currentPuddle==0,"Snow did not render as dry precipitation");
+            rain.SetWeatherPreset(EngineRain::WeatherPreset::Rain);
+            check(settings.fallSpeed>10.f && settings.dropWidth<.05f,"Rain did not restore drop dimensions");
+            settings.temperatureC=-4.f;
+            settings.automaticPrecipitation=true;
+            const auto coldScene=CaptureScene();
+            ApplyScene(coldScene);
+            check(settings.temperatureC==-4.f && settings.automaticPrecipitation,"Weather temperature did not survive reload");
+            rain.Update(1.f/60,{0,1.6f,0},{});
+            check(settings.weather==EngineRain::WeatherPreset::Snow,"Cold automatic precipitation did not switch to snow");
+            settings.temperatureC=4.f;
+            rain.Update(1.f/60,{0,1.6f,0},{});
+            check(settings.weather==EngineRain::WeatherPreset::Rain,"Warm automatic precipitation did not switch to rain");
+            rain.SetWeatherPreset(EngineRain::WeatherPreset::Clear);
+            check(!settings.automaticPrecipitation && !settings.enabled,"Manual clear did not override automatic precipitation");
+            ApplyScene(original);
+            std::cout<<"[Snow] PASS: precipitation active, scene persistence, dry surfaces and return to rain\n";
         }
         std::cout<<"[Editor workflow] PASS: create/delete undo/redo, material and prefab roundtrips, hierarchy, recovery, physics pause/step, trigger-door and pickup\n";
         return true;

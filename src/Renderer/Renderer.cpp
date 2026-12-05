@@ -402,7 +402,7 @@ void Renderer::CreateTLAS() {
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instanceDescs;
     
     for (size_t i = 0; i < m_models.size(); ++i) {
-        if (!m_models[i].blas || !m_models[i].visible) continue;
+        if (!m_models[i].blas || !m_hlodVisibility.Visible(m_models[i].visible, m_models[i].hlod)) continue;
         D3D12_RAYTRACING_INSTANCE_DESC desc = {};
         XMMATRIX mScale = XMMatrixScaling(m_models[i].scale.x, m_models[i].scale.y, m_models[i].scale.z);
         XMMATRIX mRot = XMMatrixRotationRollPitchYaw(XMConvertToRadians(m_models[i].rotation.x), 
@@ -426,7 +426,7 @@ void Renderer::CreateTLAS() {
         if (!warned) { LOG("DXR: dynamic geometry exceeds the 2048-object descriptor limit"); warned=true; }
     }
     for (size_t i = 0; i < m_dynamicModels.size() && i < 2048; ++i) {
-        if (!m_dynamicModels[i].blas || !m_dynamicModels[i].visible) continue;
+        if (!m_dynamicModels[i].blas || !m_hlodVisibility.Visible(m_dynamicModels[i].visible, m_dynamicModels[i].hlod)) continue;
         D3D12_RAYTRACING_INSTANCE_DESC desc = {};
         XMMATRIX mScale = XMMatrixScaling(m_dynamicModels[i].scale.x, m_dynamicModels[i].scale.y, m_dynamicModels[i].scale.z);
         XMMATRIX mRot = XMMatrixRotationRollPitchYaw(XMConvertToRadians(m_dynamicModels[i].rotation.x), 
@@ -915,6 +915,8 @@ void Renderer::DoRayTracing() {
     m_rtConstants.rainWetness = m_constantBufferData.rainWetness;
     m_rtConstants.rainPuddles = m_constantBufferData.rainPuddles;
     m_rtConstants.pad1=m_ssgiEnabled?m_ssgiIntensity:0.f;
+    m_rtConstants.giSamples = m_rtgiSamples;
+    m_rtConstants.giBounces = m_rtgiBounces;
     m_rtConstants.numPointLights=m_constantBufferData.numPointLights;
     m_rtConstants.numSpotLights=m_constantBufferData.numSpotLights;
     std::copy(std::begin(m_constantBufferData.pointLights),std::end(m_constantBufferData.pointLights),std::begin(m_rtConstants.pointLights));
@@ -937,7 +939,8 @@ void Renderer::DoRayTracing() {
 
     for (auto& model : m_models) {
         MaterialData md = {};
-        md.pad.x = static_cast<float>(m_constantBufferData.padIndices);
+        md.pad.x = static_cast<float>((m_constantBufferData.padIndices & 1u) |
+            (model.material.preset == MaterialPreset::Water ? 2u : 0u));
         md.albedoIndex = getMatIndex(model.material.albedoMap ? model.material.albedoMap : model.albedoMap, model.albedoIndex);
         if (md.albedoIndex == 0 && model.texture && model.texture->GetState() == TextureState::Ready) {
             md.albedoIndex = model.texture->GetSrvIndex();
@@ -961,7 +964,8 @@ void Renderer::DoRayTracing() {
     for (size_t dynamicIndex=0; dynamicIndex<m_dynamicModels.size(); ++dynamicIndex) {
         auto& model=m_dynamicModels[dynamicIndex];
         MaterialData md = {};
-        md.pad.x = static_cast<float>(m_constantBufferData.padIndices);
+        md.pad.x = static_cast<float>((m_constantBufferData.padIndices & 1u) |
+            (model.material.preset == MaterialPreset::Water ? 2u : 0u));
         if(dynamicIndex<2048 && model.vertexBuffer && model.indexBuffer){
             md.pad.y=static_cast<float>(dynamicIndex+1);
             auto cpu=m_mainDescHeap->GetCPUDescriptorHandleForHeapStart();cpu.ptr+=UINT64(4096+dynamicIndex)*m_cbvSrvDescriptorSize;
@@ -1046,6 +1050,8 @@ void Renderer::DoRayTracing() {
     lightingSignature=GIHistoryHash(&m_rtConstants.lightDir,2*sizeof(XMFLOAT4),lightingSignature);
     lightingSignature=GIHistoryHash(&m_rtConstants.shadowsEnabled,2*sizeof(int),lightingSignature);
     lightingSignature=GIHistoryHash(&m_rtConstants.cloudDensity,sizeof(float),lightingSignature);
+    lightingSignature=GIHistoryHash(&m_rtConstants.pad1,sizeof(float),lightingSignature);
+    lightingSignature=GIHistoryHash(&m_rtConstants.giSamples,2*sizeof(uint32_t),lightingSignature);
     lightingSignature=GIHistoryHash(&m_rtConstants.rainWetness,3*sizeof(float),lightingSignature);
     lightingSignature=GIHistoryHash(m_rtConstants.pointLights,sizeof(m_rtConstants.pointLights),lightingSignature);
     lightingSignature=GIHistoryHash(m_rtConstants.spotLights,sizeof(m_rtConstants.spotLights),lightingSignature);
@@ -1054,18 +1060,19 @@ void Renderer::DoRayTracing() {
     m_rtConstants.pad2=(m_giHistoryValid&&m_giHistory)?1.f:0.f;
     m_rtConstants.giPreviousViewProjection=m_giPreviousViewProjection;
     m_rtConstants.giPreviousCamera=m_giPreviousCamera;
+    m_rtConstants.celestial = XMFLOAT4(m_moonIntensity, 0.f, 0.f, m_rainIntensity);
     if(m_pRtCbvDataBegin)memcpy(m_pRtCbvDataBegin,&m_rtConstants,sizeof(m_rtConstants));
     m_dxrCommandList->SetPipelineState1(m_dxrStateObject.Get());
     m_dxrCommandList->DispatchRays(&dispatchDesc);
-    if(m_giHistory){
+    if(m_giHistory && m_ssgiEnabled && m_ssgiIntensity > 0 && !m_pathTracingEnabled){
         Transition(m_commandList.Get(),m_ssgiTexture.Get(),m_ssgiState,D3D12_RESOURCE_STATE_COPY_SOURCE);
         Transition(m_commandList.Get(),m_giHistory.Get(),m_giHistoryState,D3D12_RESOURCE_STATE_COPY_DEST);
         m_commandList->CopyResource(m_giHistory.Get(),m_ssgiTexture.Get());
         Transition(m_commandList.Get(),m_giHistory.Get(),m_giHistoryState,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        m_giHistoryValid=m_ssgiEnabled&&m_ssgiIntensity>0&&!m_pathTracingEnabled;
+        m_giHistoryValid=true;
         m_giHistoryLastFrame=m_frameCounter;
         XMStoreFloat4x4(&m_giPreviousViewProjection,m_viewProj);m_giPreviousCamera=m_rtConstants.cameraPos;
-    }
+    } else m_giHistoryValid=false;
     Transition(m_commandList.Get(),m_ssgiTexture.Get(),m_ssgiState,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Transition(m_commandList.Get(),m_rrHitDistance.Get(),m_rrHitDistanceState,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
@@ -5252,15 +5259,18 @@ void Renderer::Render(float dt) {
     }
     m_constantBufferData.cloudDensity = m_cloudDensity;
     m_constantBufferData.cloudTime = m_cloudTime;
+    m_constantBufferData.padLights1 = m_rainIntensity;
     float lightningFlash = rainSys.GetWeatherSystem().GetLightningFlash();
+    const float solarScale = m_constantBufferData.lightDir.y <= 0.f ? m_sunIntensity : 1.f;
     if (lightningFlash > 0.01f) {
         m_constantBufferData.lightColor = XMFLOAT3(
-            m_baseLightColor.x + lightningFlash * 3.5f,
-            m_baseLightColor.y + lightningFlash * 4.0f,
-            m_baseLightColor.z + lightningFlash * 4.5f
+            m_baseLightColor.x * solarScale + lightningFlash * 3.5f,
+            m_baseLightColor.y * solarScale + lightningFlash * 4.0f,
+            m_baseLightColor.z * solarScale + lightningFlash * 4.5f
         );
     } else {
-        m_constantBufferData.lightColor = m_baseLightColor;
+        m_constantBufferData.lightColor = XMFLOAT3(m_baseLightColor.x * solarScale,
+            m_baseLightColor.y * solarScale, m_baseLightColor.z * solarScale);
     }
     m_constantBufferData.pad3 = (m_dxrEnabled && m_dxrDevice) ? 1.0f : 0.0f;
     m_constantBufferData.pad2 = (m_vsmEnabled&&m_shadowMapTexture&&m_vsmShadowPipelineState)?1.f:0.f;
@@ -5311,6 +5321,7 @@ void Renderer::Render(float dt) {
     struct HeadlightCandidate { float distanceSquared; XMFLOAT3 position; XMFLOAT3 rotation; };
     std::vector<HeadlightCandidate> headlightCandidates;
     const XMFLOAT3 eye = m_camera->GetPosition();
+    m_hlodVisibility.Update(eye, m_models, m_dynamicModels);
     auto collectVehicleHeadlights = [&](const auto& models) {
         for (const auto& model : models) {
             if (!model.visible || !model.vehicle.enabled || model.vehicle.part != 0) continue;
@@ -5471,7 +5482,7 @@ void Renderer::Render(float dt) {
 
         // Render static models to shadow map
         for (auto& model : m_models) {
-            if (!model.visible) continue;
+            if (!m_hlodVisibility.Visible(model.visible, model.hlod)) continue;
             if (model.name == "Floor") continue; // Ground receives shadows, but does not cast self-shadows
             XMMATRIX scale = XMMatrixScaling(model.scale.x, model.scale.y, model.scale.z);
             XMMATRIX rot = XMMatrixRotationRollPitchYaw(
@@ -5503,7 +5514,7 @@ void Renderer::Render(float dt) {
 
         // Render dynamic models to shadow map
         for (auto& model : m_dynamicModels) {
-            if (!model.visible) continue;
+            if (!m_hlodVisibility.Visible(model.visible, model.hlod)) continue;
             XMMATRIX scale = XMMatrixScaling(model.scale.x, model.scale.y, model.scale.z);
             XMMATRIX rot = XMMatrixRotationRollPitchYaw(
                 XMConvertToRadians(model.rotation.x),
@@ -5553,7 +5564,7 @@ void Renderer::Render(float dt) {
     if (spotShadowCount > 0 || pointShadowCount > 0) {
         for (size_t i=0; i<m_models.size(); ++i) {
             const auto& model=m_models[i];
-            if (!model.visible || model.material.tessellation.enabled || !model.meshletCount ||
+            if (!m_hlodVisibility.Visible(model.visible, model.hlod) || model.material.tessellation.enabled || !model.meshletCount ||
                 uint64_t(model.meshletStart)+model.meshletCount > m_cpuMeshlets.size()) continue;
             float radius=0.f;
             bool valid=true;
@@ -5588,7 +5599,7 @@ void Renderer::Render(float dt) {
             const EngineRender::ShadowFrustum frustum(m_constantBufferData.spotShadowViewProj[shadowIndex]);
             for (size_t modelIndex=0; modelIndex<m_models.size(); ++modelIndex) {
                 const auto& model=m_models[modelIndex];
-                if (!model.visible || model.name=="Floor" || !model.indexCount ||
+                if (!m_hlodVisibility.Visible(model.visible, model.hlod) || model.name=="Floor" || !model.indexCount ||
                     !frustum.Intersects(model.position,localShadowRadii[modelIndex])) continue;
                 SceneConstantBuffer cb=m_constantBufferData;
                 cb.viewProj=m_constantBufferData.spotShadowViewProj[shadowIndex];
@@ -5605,7 +5616,7 @@ void Renderer::Render(float dt) {
                 if(!DrawTessellated(model.material,model.indexCount,true,false))DrawGeometry(groups,model.indexCount);
             }
             for (const auto& model : m_dynamicModels) {
-                if (!model.visible || !model.indexCount || !model.vertexBuffer || !model.indexBuffer || !model.meshletBuffer) continue;
+                if (!m_hlodVisibility.Visible(model.visible, model.hlod) || !model.indexCount || !model.vertexBuffer || !model.indexBuffer || !model.meshletBuffer) continue;
                 SceneConstantBuffer cb=m_constantBufferData;
                 cb.viewProj=m_constantBufferData.spotShadowViewProj[shadowIndex];
                 cb.model=XMMatrixScaling(model.scale.x,model.scale.y,model.scale.z) *
@@ -5647,7 +5658,7 @@ void Renderer::Render(float dt) {
             const EngineRender::ShadowFrustum frustum(m_constantBufferData.pointShadowViewProj[face]);
             for (size_t modelIndex=0; modelIndex<m_models.size(); ++modelIndex) {
                 const auto& model=m_models[modelIndex];
-                if (!model.visible || model.name=="Floor" || !model.indexCount ||
+                if (!m_hlodVisibility.Visible(model.visible, model.hlod) || model.name=="Floor" || !model.indexCount ||
                     !frustum.Intersects(model.position,localShadowRadii[modelIndex])) continue;
                 SceneConstantBuffer cb=m_constantBufferData;
                 cb.viewProj=m_constantBufferData.pointShadowViewProj[face];
@@ -5664,7 +5675,7 @@ void Renderer::Render(float dt) {
                 if(!DrawTessellated(model.material,model.indexCount,true,false))DrawGeometry(groups,model.indexCount);
             }
             for (const auto& model : m_dynamicModels) {
-                if (!model.visible || !model.indexCount || !model.vertexBuffer || !model.indexBuffer || !model.meshletBuffer) continue;
+                if (!m_hlodVisibility.Visible(model.visible, model.hlod) || !model.indexCount || !model.vertexBuffer || !model.indexBuffer || !model.meshletBuffer) continue;
                 SceneConstantBuffer cb=m_constantBufferData;
                 cb.viewProj=m_constantBufferData.pointShadowViewProj[face];
                 cb.model=XMMatrixScaling(model.scale.x,model.scale.y,model.scale.z) *
@@ -5757,7 +5768,7 @@ void Renderer::Render(float dt) {
 
     // Для каждой модели
     for (auto& model : m_models) {
-        if (!model.visible) continue;
+        if (!m_hlodVisibility.Visible(model.visible, model.hlod)) continue;
     
         // Обновляем world-матрицу модели
         XMMATRIX scale = XMMatrixScaling(model.scale.x, model.scale.y, model.scale.z);
@@ -5803,6 +5814,7 @@ void Renderer::Render(float dt) {
         cbData.matReflectance = model.material.reflectance;
         cbData.matEmission = model.material.emission;
         cbData.matIOR = model.material.ior;
+        cbData.pad1 = model.material.preset == MaterialPreset::Water ? 1.f : 0.f;
         cbData.uvTiling = model.material.uvTiling;
         cbData.meshletStart = model.meshletStart;
         cbData.meshletCount = model.meshletCount;
@@ -5824,7 +5836,7 @@ void Renderer::Render(float dt) {
 
     // Dynamic models (m_dynamicModels)
     for (auto& model : m_dynamicModels) {
-        if (!model.visible) continue;
+        if (!m_hlodVisibility.Visible(model.visible, model.hlod)) continue;
 
         XMMATRIX scale = XMMatrixScaling(model.scale.x, model.scale.y, model.scale.z);
         XMMATRIX rot = XMMatrixRotationRollPitchYaw(
@@ -5867,6 +5879,7 @@ void Renderer::Render(float dt) {
         cbData.matReflectance = model.material.reflectance;
         cbData.matEmission = model.material.emission;
         cbData.matIOR = model.material.ior;
+        cbData.pad1 = model.material.preset == MaterialPreset::Water ? 1.f : 0.f;
         cbData.uvTiling = model.material.uvTiling;
         cbData.meshletStart = 0;
         cbData.meshletCount = model.meshletCount;
@@ -6043,6 +6056,7 @@ void Renderer::Render(float dt) {
             skyData.lightColor = XMFLOAT4(m_constantBufferData.lightColor.x, m_constantBufferData.lightColor.y, m_constantBufferData.lightColor.z, m_cloudDensity);
             skyData.lightDir = XMFLOAT4(m_constantBufferData.lightDir.x, m_constantBufferData.lightDir.y, m_constantBufferData.lightDir.z, 0.0f);
             skyData.skyColor = XMFLOAT4(m_skyColor.x, m_skyColor.y, m_skyColor.z, m_constantBufferData.rainWetness);
+            skyData.celestial = XMFLOAT4(m_sunIntensity, m_moonIntensity, 0.f, 0.f);
             memcpy(m_pSkyboxCbvDataBegin, &skyData, sizeof(SkyboxConstantBuffer));
         }
 
@@ -6070,7 +6084,7 @@ void Renderer::Render(float dt) {
     }
 
     if (m_cloudResolvePipelineState && m_pCloudCbvDataBegin &&
-        m_cloudDensity > 0.001f && m_constantBufferData.lightDir.y < 0.08f) {
+        m_cloudDensity > 0.001f && (m_constantBufferData.lightDir.y < 0.08f || m_moonIntensity > 0.f)) {
         CloudConstants cloudData = {};
         float fov = XMConvertToRadians(m_fov);
         float aspect = (float)m_renderWidth / (float)m_renderHeight;
@@ -6081,6 +6095,7 @@ void Renderer::Render(float dt) {
         cloudData.time = m_cloudTime;
         cloudData.lightDir = m_constantBufferData.lightDir;
         cloudData.cloudDensity = m_cloudDensity;
+        cloudData.celestial = XMFLOAT4(m_sunIntensity, m_moonIntensity, XMConvertToRadians(m_moonCloudRadius), m_cloudViewDistance * 1000.f);
         if (m_pCloudCbvDataBegin) memcpy(m_pCloudCbvDataBegin, &cloudData, sizeof(CloudConstants));
 
         D3D12_VIEWPORT cloudViewport = { 0.0f, 0.0f, static_cast<float>(m_renderWidth), static_cast<float>(m_renderHeight), 0.0f, 1.0f };

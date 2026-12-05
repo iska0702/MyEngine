@@ -12,7 +12,7 @@ float3 EnvironmentSky(float3 dir,float3 lightDir,float3 lightColor,bool disk){
     float3 sky=lerp(float3(.35,.45,.60),float3(.12,.22,.42),t)*(daylight-sunset);
     sky+=lerp(float3(.65,.32,.12),float3(.15,.12,.25),t)*sunset;
     sky+=lerp(float3(.012,.018,.035),float3(.006,.010,.020),t)*(night*2);
-    if(disk){float facing=dot(dir,normalize(-lightDir));sky+=8*smoothstep(.999f,.9995f,facing)*daylight+3*smoothstep(.9982f,.9992f,facing)*night;}
+    if(disk){float facing=dot(dir,normalize(-lightDir));sky+=8*smoothstep(.999f,.9995f,facing)*daylight;}
     return max(sky*lightColor,0);
 }
 float3 DiffuseEnvironment(float3 normal,float3 diffuseAlbedo,float3 lightDir,float3 lightColor){

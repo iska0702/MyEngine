@@ -9,6 +9,7 @@ cbuffer CloudConstants : register(b0) {
     float time;
     float3 lightDir;
     float cloudDensity;
+    float4 celestial; // sun intensity, moon intensity, lunar radius in radians, cloud distance in metres
 };
 
 SamplerState pointSampler : register(s0);
@@ -23,10 +24,12 @@ PSInput VSMain(uint vertexId : SV_VertexID) {
 Texture2D<float> depthTexture : register(t1);
 
 #include "cloud_common.hlsl"
+#include "celestial_common.hlsl"
 
 float4 PSMain(PSInput input) : SV_Target {
     float daylightVisibility = smoothstep(-0.08f, 0.03f, -lightDir.y);
-    if (cloudDensity <= 0.001f || daylightVisibility <= 0.0f) return 0;
+    float lunarIntensity = NightMoonVisibility(lightDir) * celestial.y;
+    if (cloudDensity <= 0.001f || max(daylightVisibility, lunarIntensity) <= 0.0f) return 0;
     // Use sample with UVs to be resolution-independent
     float rawDepth = depthTexture.SampleLevel(pointSampler, input.uv, 0).r;
 
@@ -36,6 +39,11 @@ float4 PSMain(PSInput input) : SV_Target {
     worldFar /= worldFar.w;
     
     float3 rayDir = normalize(worldFar.xyz - cameraPos);
+    float3 moonDir = MoonDirection(lightDir);
+    float lunarMask = smoothstep(cos(celestial.z), cos(celestial.z * .65f), dot(rayDir, moonDir));
+    float lunarVisibility = lunarMask * saturate(lunarIntensity);
+    float visibility = max(daylightVisibility, lunarVisibility);
+    if (visibility <= .001f) return 0;
     
     if (rayDir.y < 0.01) return float4(0, 0, 0, 0); // Avoid math edge cases on the horizon
     
@@ -47,7 +55,7 @@ float4 PSMain(PSInput input) : SV_Target {
     
     if (tExit < 0.0 || tEntry >= tExit) return float4(0, 0, 0, 0);
     tEntry = max(tEntry, 0.1);
-    tExit = min(tExit, 40000.0f); 
+    tExit = min(tExit, celestial.w);
     
     // Sky pixels have no opaque surface to unproject.
     if (rawDepth < 1.0f) {
@@ -69,30 +77,32 @@ float4 PSMain(PSInput input) : SV_Target {
     float sunElevation = -lightDir.y;
     float dayFactor = saturate(sunElevation * 2.5f);
     float sunsetFactor = (sunElevation > -0.02f && sunElevation < 0.35f) ? exp(-pow((sunElevation - 0.08f) * 10.0f, 2.0f)) : 0.0f;
-    float nightLightScale = max(0.18f, saturate(1.0f - saturate((-sunElevation - 0.10f) / 0.35f)));
     float stormFactor = saturate((cloudDensity - 0.85f) / 1.80f);
     
     float2 sunHorizontal=(-lightDir.xz)/max(length(lightDir.xz),.001f);
     float2 viewHorizontal=rayDir.xz/max(length(rayDir.xz),.001f);
     float sunSide=pow(saturate(dot(sunHorizontal,viewHorizontal)*.5f+.5f),1.5f);
-    // Day sun vs Night moonlight (fading to true black when light is gone)
     float3 daySunColor = float3(1.0f, 0.95f, 0.90f) * 1.15f;
-    float3 moonColor = float3(0.04f, 0.06f, 0.12f) * nightLightScale;
-    float3 sunColor = lerp(moonColor, daySunColor, dayFactor) + float3(1.0f, 0.35f, 0.08f) * (sunsetFactor * 1.7f * lerp(.10f,1.0f,sunSide));
+    float3 moonColor = float3(0.12f, 0.17f, 0.30f) * lunarIntensity;
+    float3 solarColor = (daySunColor * dayFactor + float3(1.0f, 0.35f, 0.08f) *
+        (sunsetFactor * 1.7f * lerp(.10f,1.0f,sunSide))) * celestial.x;
+    bool useMoon = lunarVisibility > daylightVisibility;
+    float3 sunColor = useMoon ? moonColor : solarColor;
     
     // Ambient cloud illumination: clear day soft blue-white vs dark stormy slate-gray
     float3 dayAmbient = float3(0.50f, 0.60f, 0.80f) * 0.55f;
     float3 stormAmbient = float3(0.16f, 0.19f, 0.26f) * (dayFactor * 0.8f + 0.2f);
     float3 activeDayAmbient = lerp(dayAmbient, stormAmbient, stormFactor * 0.88f);
     
-    float3 nightAmbient = float3(0.002f, 0.004f, 0.008f) * nightLightScale;
-    float3 ambientColor = lerp(nightAmbient, activeDayAmbient, dayFactor);
-    ambientColor=lerp(ambientColor,float3(.025f,.035f,.065f)*lerp(.5f,1.5f,sunSide),sunsetFactor*.85f);
+    float3 nightAmbient = float3(0.012f, 0.02f, 0.04f) * lunarIntensity;
+    float3 daylightAmbient = lerp(activeDayAmbient * dayFactor,
+        float3(.025f,.035f,.065f)*lerp(.5f,1.5f,sunSide),sunsetFactor*.85f);
+    float3 ambientColor = useMoon ? nightAmbient : daylightAmbient * celestial.x;
     
     // Sun attenuation through storm clouds
     sunColor = lerp(sunColor, sunColor * 0.18f, stormFactor);
     
-    float3 lightDirNorm = normalize(-lightDir);
+    float3 lightDirNorm = useMoon ? moonDir : normalize(-lightDir);
     
     // Silver lining phase function (Henyey-Greenstein forward scattering)
     float cosAngle = dot(rayDir, lightDirNorm);
@@ -140,5 +150,5 @@ float4 PSMain(PSInput input) : SV_Target {
     float horizonFade = smoothstep(0.005, 0.08, rayDir.y);
     opacity *= horizonFade;
     
-    return float4(scatteredLight * horizonFade * daylightVisibility, opacity * daylightVisibility);
+    return float4(scatteredLight * horizonFade * visibility, opacity * visibility);
 }

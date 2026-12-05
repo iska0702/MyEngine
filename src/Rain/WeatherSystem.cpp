@@ -14,6 +14,8 @@ WeatherSystem::WeatherSystem() {
 }
 
 void WeatherSystem::SetPreset(WeatherPreset preset, RainSettings& settings) {
+    if (preset == WeatherPreset::Clear && m_currentPreset != WeatherPreset::Clear) m_clearBlendRemaining = 3.f;
+    if (preset != WeatherPreset::Clear) m_clearBlendRemaining = 0.f;
     m_currentPreset = preset;
     settings.weather = preset;
 
@@ -173,10 +175,37 @@ void WeatherSystem::SetPreset(WeatherPreset preset, RainSettings& settings) {
             m_targetSunElevation = 14.0f;
             m_targetSunAzimuth = 45.0f;
             break;
+        case WeatherPreset::Snow:
+            settings.enabled = true;
+            settings.intensity = .75f;
+            settings.useCustomParticleCount = true;
+            settings.particleCount = 6500;
+            settings.quality = RainQuality::High;
+            settings.fallSpeed = 1.5f;
+            settings.dropWidth = .075f;
+            settings.dropLength = .075f;
+            settings.areaRadius = 23.f;
+            settings.areaHeight = 18.f;
+            settings.wind.enabled = true;
+            settings.wind.speed = 2.f;
+            settings.wind.gustStrength = .75f;
+            settings.surface.enabled = true;
+            settings.surface.wetness = 0.f;
+            settings.surface.puddleAmount = 0.f;
+            settings.lightningEnabled = false;
+            settings.cameraDrops.enabled = false;
+            m_targetCloudDensity = 2.65f;
+            m_targetFogDensity = .024f;
+            m_targetSkyColor = {.46f, .55f, .67f};
+            m_targetLightColor = {.75f, .82f, .94f};
+            m_targetSunElevation = 22.f;
+            m_targetSunAzimuth = 45.f;
+            break;
     }
 }
 
 void WeatherSystem::Update(float dt, RainSettings& settings) {
+    m_clearBlendRemaining = (std::max)(0.f, m_clearBlendRemaining - dt);
     // 1. Atmospheric smooth interpolation
     float blendRate = (std::clamp)(dt * 1.8f, 0.0f, 1.0f);
     m_cloudDensity = m_cloudDensity + (m_targetCloudDensity - m_cloudDensity) * blendRate;

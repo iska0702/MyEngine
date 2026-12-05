@@ -53,6 +53,14 @@ namespace {
         }
 
         float4 PSStreak(PSInput input) : SV_TARGET {
+            if (input.color.b < 0.5f) {
+                float radius = length(input.uv * 2.0f - 1.0f);
+                float distanceToCamera = length(input.worldPos - g_CameraPosAndTime.xyz);
+                float alpha = (1.0f - smoothstep(0.25f, 1.0f, radius))
+                    * smoothstep(0.25f, 0.75f, distanceToCamera) * input.color.a;
+                float3 snowColor = float3(0.76f, 0.85f, 1.0f) * 0.55f + g_LightColorAndIntensity.rgb * 0.6f;
+                return float4(snowColor, saturate(alpha));
+            }
             // 1. Aerodynamic cylindrical teardrop cross-section
             float xDist = (input.uv.x - 0.5f) * 2.0f;
             float r2 = xDist * xDist;
@@ -99,6 +107,12 @@ namespace {
             float particleType = input.color.r;
             float lifeProgress = input.color.g;
             float customAlpha = input.color.a;
+            if (particleType > 2.5f) {
+                float width = 1.0f - smoothstep(0.08f, 0.5f, abs(input.uv.x - 0.5f));
+                float ends = smoothstep(0.f, 0.18f, input.uv.y) * (1.f - smoothstep(.62f, 1.f, input.uv.y));
+                float3 tint = float3(.42f, .54f, .67f) + g_LightColorAndIntensity.rgb * .35f;
+                return float4(tint, saturate(width * ends * (1.f - lifeProgress) * customAlpha));
+            }
 
             float3 lightDir = normalize(g_LightDir.xyz);
             float3 viewDir = normalize(g_CameraPosAndTime.xyz - input.worldPos);
@@ -495,7 +509,21 @@ bool RainSystem::CreateBuffers(size_t maxStreaks, size_t maxSplashes) {
 #endif
 
 void RainSystem::SpawnSplash(const XMFLOAT3& pos, const XMFLOAT3& normal) {
-    if (!m_settings.surface.enabled || !m_settings.surface.splashesEnabled || m_splashes.empty()) return;
+    if (!m_settings.surface.enabled || m_splashes.empty()) return;
+    const bool steep = std::abs(normal.y) < .65f;
+    if (steep && m_settings.surface.surfaceFlowEnabled && m_settings.surface.trailStrength > 0.f) {
+        auto& trail = m_splashes[m_nextSplashIndex];
+        m_nextSplashIndex = (m_nextSplashIndex + 1) % m_splashes.size();
+        trail = RainSplash{};
+        trail.active = true;
+        trail.type = 3;
+        trail.normal = normal;
+        trail.position = {pos.x + normal.x * .008f, pos.y + normal.y * .008f, pos.z + normal.z * .008f};
+        trail.radius = .011f;
+        trail.maxLife = .65f;
+        trail.alpha = .75f * (std::clamp)(m_settings.surface.trailStrength, 0.f, 2.f);
+    }
+    if (!m_settings.surface.splashesEnabled) return;
 
     float intensity = (std::clamp)(m_settings.surface.splashIntensity,0.f,2.f);
     if(intensity<=0)return;
@@ -504,9 +532,10 @@ void RainSystem::SpawnSplash(const XMFLOAT3& pos, const XMFLOAT3& normal) {
         auto& ring=m_splashes[m_nextSplashIndex];m_nextSplashIndex=(m_nextSplashIndex+1)%m_splashes.size();
         ring=RainSplash{};ring.active=true;ring.type=0;ring.normal=normal;
         ring.position={pos.x+normal.x*.004f,pos.y+normal.y*.004f,pos.z+normal.z*.004f};
-        ring.radius=.14f+float(rand())/RAND_MAX*.10f;ring.maxRadius=ring.radius;
+        ring.radius=(steep ? .055f : .14f)+float(rand())/RAND_MAX*(steep ? .03f : .10f);ring.maxRadius=ring.radius;
         ring.maxLife=.4f+float(rand())/RAND_MAX*.2f;ring.alpha=intensity;
     }
+    if (steep || normal.y < .65f) return;
 
     // 1. Vertical splash crown / impact burst (type 2)
     {
@@ -544,9 +573,16 @@ void RainSystem::SpawnSplash(const XMFLOAT3& pos, const XMFLOAT3& normal) {
     }
 }
 
-void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<Camera::CollisionBox>& collisionBoxes) {
+void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<Camera::CollisionBox>& collisionBoxes,
+                        const SurfaceTrace& trace) {
     auto startTime = std::chrono::high_resolution_clock::now();
 
+    if (m_settings.automaticPrecipitation && m_settings.enabled) {
+        const bool freezing = m_settings.temperatureC <= 0.f;
+        const bool snowing = m_settings.weather == WeatherPreset::Snow;
+        if (freezing != snowing || m_settings.weather == WeatherPreset::Clear)
+            m_weather.SetPreset(freezing ? WeatherPreset::Snow : WeatherPreset::Rain, m_settings);
+    }
     m_weather.Update(dt, m_settings);
     m_accumulatedTime += dt;
 
@@ -558,7 +594,8 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
     }
 
     // 1. Realistic Wetness & Puddle Dynamic Simulation (Delayed water appearance & drying over time)
-    bool isRaining = m_settings.enabled && (m_settings.intensity > 0.01f);
+    const bool isSnow = m_settings.weather == WeatherPreset::Snow;
+    bool isRaining = m_settings.enabled && !isSnow && (m_settings.intensity > 0.01f);
 
     if (isRaining && m_settings.surface.enabled) {
         // --- RAIN ACTIVE: ACCUMULATION PHASE ---
@@ -613,6 +650,7 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
     if (!m_settings.enabled) {
         m_debugStats.activeParticles = 0;
         m_debugStats.activeSplashes = 0;
+        m_debugStats.activeRunoffs = 0;
         m_streakVertices.clear();
         m_streakIndices.clear();
         m_splashVertices.clear();
@@ -673,6 +711,11 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
         drop.velocity.x = windFinal.x + (drop.randomSeed - 0.5f) * 1.5f;
         drop.velocity.z = windFinal.z + (drop.randomSeed - 0.5f) * 1.5f;
         drop.velocity.y = -m_settings.fallSpeed * (0.85f + 0.3f * drop.randomSeed);
+        if (isSnow) {
+            const float phase = m_accumulatedTime * (1.3f + drop.randomSeed) + drop.randomSeed * 31.f;
+            drop.velocity.x = windFinal.x + sinf(phase) * .65f;
+            drop.velocity.z = windFinal.z + cosf(phase * .83f) * .5f;
+        }
 
         // Previous position for collision segment
         XMFLOAT3 prevPos = drop.position;
@@ -687,7 +730,17 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
         XMFLOAT3 hitNormal = { 0.0f, 1.0f, 0.0f };
 
         // Collision & Shelter tests if surface interaction is enabled
-        if (m_settings.surface.enabled) {
+        if (m_settings.surface.enabled && trace) {
+            const auto overlaps = [](float start, float end, float low, float high) {
+                return (std::min)(start, end) <= high && (std::max)(start, end) >= low;
+            };
+            const bool candidate = std::any_of(collisionBoxes.begin(), collisionBoxes.end(), [&](const auto& box) {
+                return overlaps(prevPos.x, drop.position.x, box.minPoint.x, box.maxPoint.x) &&
+                    overlaps(prevPos.y, drop.position.y, box.minPoint.y, box.maxPoint.y) &&
+                    overlaps(prevPos.z, drop.position.z, box.minPoint.z, box.maxPoint.z);
+            });
+            if (candidate) collided = trace(prevPos, drop.position, hitPos, hitNormal);
+        } else if (m_settings.surface.enabled) {
             // A. Check against all 3D scene boxes (buildings, cubes, models)
             if (!collisionBoxes.empty()) {
                 for (const auto& box : collisionBoxes) {
@@ -722,7 +775,7 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
         }
 
         if (collided) {
-            SpawnSplash(hitPos, hitNormal);
+            if (!isSnow) SpawnSplash(hitPos, hitNormal);
             m_recentCollisions++;
 
             // Respawn drop at top
@@ -774,6 +827,14 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
 
         XMVECTOR startP = posVec;
         XMVECTOR endP = posVec - velNorm * currentDropLength;
+        if (isSnow) {
+            const auto reference = std::abs(XMVectorGetY(toCam)) > .99f ? XMVectorSet(1, 0, 0, 0) : XMVectorSet(0, 1, 0, 0);
+            const auto right = XMVector3Normalize(XMVector3Cross(reference, toCam));
+            const auto halfHeight = XMVector3Cross(toCam, right) * (currentDropLength * .5f);
+            side = right * (currentDropWidth * .5f);
+            startP = posVec + halfHeight;
+            endP = posVec - halfHeight;
+        }
 
         XMFLOAT3 v0, v1, v2, v3;
         XMStoreFloat3(&v0, startP - side);
@@ -783,7 +844,8 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
 
         float volumeOpacity = RainVolumeOpacity(drop.position.x, drop.position.z, cameraPos.x, cameraPos.z, areaR);
         if (volumeOpacity <= 0.001f) continue;
-        XMFLOAT4 streakCol = XMFLOAT4(1.0f, 1.0f, 1.0f, drop.alpha * volumeOpacity);
+        const float alpha = drop.alpha * volumeOpacity * (isSnow ? (std::clamp)(m_settings.intensity, 0.f, 1.5f) : 1.f);
+        XMFLOAT4 streakCol = XMFLOAT4(1.0f, 1.0f, isSnow ? 0.f : 1.f, alpha);
 
         if (m_streakVertices.size() + 4 > m_maxStreaks * 4 || m_streakIndices.size() + 6 > m_maxStreaks * 6) {
             break;
@@ -808,6 +870,7 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
     m_splashVertices.clear();
     m_splashIndices.clear();
     int activeSplashes = 0;
+    int activeRunoffs = 0;
 
     for (auto& s : m_splashes) {
         if (!s.active) continue;
@@ -822,13 +885,47 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
             continue;
         }
 
-        activeSplashes++;
+        if (isSnow || !m_settings.surface.enabled ||
+            (s.type == 3 ? !m_settings.surface.surfaceFlowEnabled : !m_settings.surface.splashesEnabled)) {
+            s.active = false;
+            continue;
+        }
+        if (s.type != 3) ++activeSplashes;
         float lifeRatio = s.life / s.maxLife;
         float volumeOpacity = RainVolumeOpacity(s.position.x, s.position.z, cameraPos.x, cameraPos.z, areaR);
         float alpha = s.alpha * volumeOpacity * (1.0f - lifeRatio);
 
-        if(!m_settings.surface.enabled||!m_settings.surface.splashesEnabled){s.active=false;continue;}
-        if(s.type==0){
+        if (s.type == 3) {
+            auto normal = XMLoadFloat3(&s.normal);
+            const auto gravity = XMVectorSet(0.f, -1.f, 0.f, 0.f);
+            const auto downhill = XMVector3Normalize(gravity - normal * XMVectorGetX(XMVector3Dot(gravity, normal)));
+            auto center = XMLoadFloat3(&s.position) + downhill * dt * m_settings.surface.flowSpeed * (.25f + lifeRatio);
+            if (trace) {
+                XMFLOAT3 start, end, contact, hitNormal;
+                XMStoreFloat3(&start, center + normal * .025f);
+                XMStoreFloat3(&end, center - normal * .025f);
+                if (!trace(start, end, contact, hitNormal) || XMVectorGetX(XMVector3Dot(normal, XMLoadFloat3(&hitNormal))) < .6f) {
+                    s.active = false;
+                    continue;
+                }
+                s.normal = hitNormal;
+                normal = XMLoadFloat3(&s.normal);
+                center = XMLoadFloat3(&contact) + normal * .008f;
+            }
+            XMStoreFloat3(&s.position, center);
+            ++activeRunoffs;
+            const auto right = XMVector3Normalize(XMVector3Cross(normal, downhill)) * s.radius;
+            const auto along = downhill * (.045f + lifeRatio * .11f);
+            const XMVECTOR corners[]{center-right-along, center+right-along, center+right+along, center-right+along};
+            const XMFLOAT2 uv[]{{0,0},{1,0},{1,1},{0,1}};
+            const auto base = static_cast<uint32_t>(m_splashVertices.size());
+            for (int i=0; i<4; ++i) {
+                XMFLOAT3 vertex;
+                XMStoreFloat3(&vertex, corners[i]);
+                m_splashVertices.push_back({vertex, uv[i], XMFLOAT4(3.f, lifeRatio, 0, s.alpha * volumeOpacity)});
+            }
+            for (auto i : {0u,1u,2u,0u,2u,3u}) m_splashIndices.push_back(base + i);
+        } else if(s.type==0){
             auto n=XMVector3Normalize(XMLoadFloat3(&s.normal));
             auto reference=std::abs(s.normal.y)>.9f?XMVectorSet(1,0,0,0):XMVectorSet(0,1,0,0);
             auto right=XMVector3Normalize(XMVector3Cross(reference,n))*s.radius;
@@ -974,6 +1071,7 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
     m_debugStats.simulationTimeMs = std::chrono::duration<float, std::milli>(endTime - startTime).count();
     m_debugStats.activeParticles = static_cast<int>(m_particles.size());
     m_debugStats.activeSplashes = activeSplashes;
+    m_debugStats.activeRunoffs = activeRunoffs;
 }
 
 #if defined(_WIN32)

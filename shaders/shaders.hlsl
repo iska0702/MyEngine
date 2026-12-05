@@ -1,6 +1,7 @@
 #include "pbr_common.hlsl"
 #include "environment_common.hlsl"
 #include "lighting_types.hlsl"
+#include "water_common.hlsl"
 cbuffer SceneConstantBuffer : register(b0)
 {
     row_major float4x4 ViewProj;
@@ -272,6 +273,11 @@ PSOutput PSMain(PSInput input)
     }
 
     float3 N = normalize(input.normal);
+    const bool waterSurface = Pad1 > .5;
+    if (waterSurface) {
+        float footprint = max(length(ddx(input.worldPos.xz)), length(ddy(input.worldPos.xz)));
+        N = WaterRippleNormal(N, input.worldPos.xz, cloudTime, padLights1, footprint);
+    }
     if (normalIndex > 0 && normalIndex < 1000) {
         float3 mapN = g_Textures[normalIndex].Sample(g_Sampler, texUV).rgb * 2.0 - 1.0;
         float3 dp1 = ddx(input.worldPos);
@@ -545,7 +551,7 @@ PSOutput PSMain(PSInput input)
     
     // Ambient sky reflection
     float3 rawSky = GetSkyColor(R);
-    float3 skyReflection = rawSky * 0.25f;
+    float3 skyReflection = rawSky * (waterSurface ? 1.f : .25f);
 
     // Physical Hemisphere Ambient derived directly from Sky irradiance
     float hemi = saturate(N.y * 0.5f + 0.5f);
@@ -555,7 +561,7 @@ PSOutput PSMain(PSInput input)
 
     // Specular IBL sheen with roughness decay and shadow specular occlusion (removes unwanted reflection shine in shadows)
     float specRoughDecay = pow(saturate(1.0f - roughness), 3.0f);
-    float specOcclusion = lerp(0.15f, 1.0f, shadowFactor);
+    float specOcclusion = waterSurface ? 1.f : lerp(0.15f, 1.0f, shadowFactor);
     float3 iblSpecular = skyReflection * F_env * specRoughDecay * specOcclusion;
     float ambientCloudMod = lerp(0.70f, 1.0f, cloudShadow);
     float3 diffuseAlbedo=albedo*(1-metallic)*(1-F0);

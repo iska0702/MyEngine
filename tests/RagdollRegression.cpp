@@ -56,6 +56,47 @@ int main(){
     if(!doll.Start(skeleton,mapping,pose,XMMatrixIdentity()))return 16;
     Ragdoll::ResetAll();if(doll.Active()||physics.GetScene()->getNbActors(PxActorTypeFlag::eRIGID_DYNAMIC)!=0)return 17;
     HumanoidBoneMapping empty;if(doll.Start(skeleton,empty,pose,XMMatrixIdentity()))return 9;
+    HumanoidBoneMapping activeMapping;
+    const HumanoidBone activeBones[]{HumanoidBone::Hips, HumanoidBone::Head, HumanoidBone::LeftFoot,
+        HumanoidBone::RightFoot, HumanoidBone::LeftHand};
+    const std::vector<Matrix4x4> activePose{Matrix4x4(XMMatrixTranslation(0,.9f,0)),
+        Matrix4x4(XMMatrixTranslation(0,1.35f,0)), Matrix4x4(XMMatrixTranslation(-.2f,.08f,0)),
+        Matrix4x4(XMMatrixTranslation(.2f,.08f,0)), Matrix4x4(XMMatrixTranslation(-.4f,1.f,0))};
+    for (int i=0;i<5;++i) activeMapping.SetMapping(activeBones[i],i);
+    EnginePhysics::RagdollSettings activeSettings;
+    activeSettings.activeRagdoll=true;
+    if(!doll.Start(skeleton,activeMapping,activePose,XMMatrixIdentity(),activeSettings))return 20;
+    Ragdoll::StepAll(1.f/60);
+    if(std::string(doll.ResponseName())!="Balancing")return 21;
+    doll.Impulse({100,0,0});
+    Ragdoll::StepAll(1.f/60);
+    if(std::string(doll.ResponseName())!="Bracing")return 22;
+    for(int i=0;i<120;++i) {
+        Ragdoll::StepAll(1.f/60);
+        physics.GetScene()->simulate(1.f/60);
+        physics.GetScene()->fetchResults(true);
+    }
+    for(const auto& matrix:doll.Pose())for(const auto& row:matrix.m)for(float value:row)if(!std::isfinite(value))return 23;
+    activeSettings.activeRagdoll=false;
+    doll.ApplySettings(activeSettings);
+    Ragdoll::StepAll(1.f/60);
+    if(std::string(doll.ResponseName())!="Passive")return 24;
+    doll.Reset();
+    activeSettings.activeRagdoll=true;
+    activeSettings.muscleStrength=1.4f;
+    std::stringstream document;
+    EnginePhysics::WriteRagdoll(document,activeSettings);
+    std::string tag;
+    document>>tag;
+    EnginePhysics::RagdollSettings restored;
+    if(!EnginePhysics::ReadRagdoll(tag,document,restored)||!restored.activeRagdoll||
+        std::abs(restored.muscleStrength-1.4f)>.001f)return 25;
+    std::istringstream legacy("1 70 .08 .5 .1 45 1 1");
+    if(!EnginePhysics::ReadRagdoll("RAGDOLL_SETTINGS",legacy,restored)||restored.activeRagdoll)return 26;
+    if(!doll.Start(skeleton,activeMapping,activePose,XMMatrixTranslation(0,4,0),activeSettings))return 27;
+    Ragdoll::StepAll(1.f/60);
+    if(std::string(doll.ResponseName())!="Limp")return 28;
+    doll.Reset();
     floor->release();
-    std::cout<<"Ragdoll: total mass, constrained fall, impulse, finite skin pose, cleanup and missing mapping passed\n";
+    std::cout<<"Ragdoll: passive fall, balance, bracing, limp, settings compatibility and cleanup passed\n";
 }

@@ -18,7 +18,8 @@ enum class WeatherPreset {
     LightRain = 1,
     Rain = 2,
     HeavyRain = 3,
-    Storm = 4
+    Storm = 4,
+    Snow = 5
 };
 
 struct WindSettings {
@@ -81,6 +82,8 @@ struct RainSettings {
 
     RainQuality quality = RainQuality::High;
     WeatherPreset weather = WeatherPreset::Clear;
+    float temperatureC = 10.f;
+    bool automaticPrecipitation = false;
 
     WindSettings wind;
     SurfaceInteractionSettings surface;
@@ -94,6 +97,7 @@ struct RainSettings {
 struct RainDebugStats {
     int activeParticles = 0;
     int activeSplashes = 0;
+    int activeRunoffs = 0;
     int collisionHitsPerSec = 0;
     float simulationTimeMs = 0.0f;
     float renderTimeMs = 0.0f;

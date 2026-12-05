@@ -9,6 +9,7 @@
 #include "Ragdoll.h"
 #include "VehicleDynamics.h"
 #include "VehicleSimulation.h"
+#include "WaterSimulation.h"
 #include "Scene/SceneGraph.h"
 #include "AI/NavigationSystem.h"
 #include <imgui.h>
@@ -18,6 +19,63 @@
 namespace EnginePhysics {
 
 #include "Vehicle.inl"
+
+void PhysicsSystem::StepWater(float dt) {
+    using namespace physx;
+    auto& water = WaterSimulation::Get();
+    const auto& settings = water.settings;
+    if (!settings.enabled) return;
+
+    const float gravity = (std::max)(0.f, -m_scene->getGravity().y);
+    const float bottom = settings.y - settings.depth;
+    const PxVec3 current(settings.currentX, 0.f, settings.currentZ);
+    for (const auto& entry : m_actors) {
+        const auto& actor = entry.second;
+        auto* body = actor.actor && actor.bodyType == BodyType::Dynamic
+            ? actor.actor->is<PxRigidDynamic>() : nullptr;
+        if (!body || body->getRigidBodyFlags().isSet(PxRigidBodyFlag::eKINEMATIC) ||
+            body->getActorFlags().isSet(PxActorFlag::eDISABLE_SIMULATION)) continue;
+
+        const auto bounds = body->getWorldBounds(1.f);
+        if (bounds.maximum.y <= bottom || bounds.minimum.y > settings.y + settings.waves + .45f ||
+            bounds.minimum.x >= settings.x + settings.width * .5f ||
+            bounds.maximum.x <= settings.x - settings.width * .5f ||
+            bounds.minimum.z >= settings.z + settings.length * .5f ||
+            bounds.maximum.z <= settings.z - settings.length * .5f) continue;
+
+        const auto center = bounds.getCenter();
+        const auto half = bounds.getExtents();
+        const float area = half.x * half.z;
+        const float mass = body->getMass();
+        const float liftGravity = body->getActorFlags().isSet(PxActorFlag::eDISABLE_GRAVITY) ? 0.f : gravity;
+        for (const float dx : {-half.x * .5f, half.x * .5f}) {
+            for (const float dz : {-half.z * .5f, half.z * .5f}) {
+                const float x = center.x + dx;
+                const float z = center.z + dz;
+                if (!water.Contains(x, z)) continue;
+                const float top = (std::min)(water.Surface(x, z), bounds.maximum.y);
+                const float base = (std::max)(bottom, bounds.minimum.y);
+                if (top <= base) continue;
+
+                const float displacedMass = (std::min)(settings.density * area * (top - base), mass * .75f);
+                const PxVec3 position(x, (top + base) * .5f, z);
+                const PxVec3 relative = PxRigidBodyExt::getVelocityAtPos(*body, position) - current;
+                const float speed = relative.magnitude();
+                const float resistance = (std::min)(settings.drag * displacedMass * (1.f + .3f * speed),
+                    mass * .08f / dt);
+                PxVec3 force = -relative * resistance;
+                force.y += liftGravity * displacedMass;
+                const bool wake = !body->isSleeping() || speed > .15f || force.y > mass * gravity * .26f;
+                PxRigidBodyExt::addForceAtPos(*body, force, position, PxForceMode::eFORCE, wake);
+                if (top < bounds.maximum.y && speed > .16f) {
+                    const float impulse = (std::clamp)((relative.y - speed * .18f) * dt * .45f, -.18f, .18f);
+                    water.Disturb(x, z, impulse);
+                }
+            }
+        }
+    }
+    water.Step(dt);
+}
 
 PhysicsSystem& PhysicsSystem::Get() {
     static PhysicsSystem instance;

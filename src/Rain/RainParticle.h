@@ -25,7 +25,7 @@ struct RainSplash {
     float life = 0.0f;
     float maxLife = 0.22f;
     float alpha = 0.95f;
-    int type = 0; // 0 = Floor impact ripple ring, 1 = Vertical splash droplet bead, 2 = Vertical splash crown burst
+    int type = 0; // 0 = surface ripple, 1 = bead, 2 = splash crown, 3 = runoff
     bool active = false;
 };
 

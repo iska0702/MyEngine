@@ -136,6 +136,7 @@ public:
     void ResetVehicleRoadAI(uint32_t id) { auto i=m_vehicles.find(id); if(i!=m_vehicles.end()) i->second.road={}; }
     void StepVehicles(float dt,Renderer* renderer);
     void SimulateStep(float dt,Renderer* renderer);
+    void StepWater(float dt);
     void UpdateVehicleVisuals(Renderer* renderer);
     void UpdateVehicleInput(Renderer* renderer,Window* window,Camera* camera);
     void FollowVehicle(Camera* camera);
