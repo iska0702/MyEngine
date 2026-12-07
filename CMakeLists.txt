@@ -349,12 +349,12 @@ if(NOT (PS4 OR SONY_PS4 OR ORBIS))
     target_link_libraries(IdontknowServer PRIVATE Threads::Threads)
     if(WIN32)
         target_link_libraries(IdontknowServer PRIVATE ws2_32 advapi32 bcrypt)
-        if(NOT EXISTS "${CMAKE_SOURCE_DIR}/ThirdParty/Microsoft/MsQuic-2.6.3-OpenSSL/build/native/include/msquic.h")
+        if(NOT EXISTS "${CMAKE_SOURCE_DIR}/ThirdParty/Microsoft/MsQuic-2.6.4-OpenSSL/build/native/include/msquic.h")
             message(FATAL_ERROR "Run tools/Dependencies/FetchMsQuic.ps1 before configuring the Windows server")
         endif()
         add_custom_command(TARGET IdontknowServer POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:IdontknowServer>/ThirdParty/Microsoft/MsQuic"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/ThirdParty/Microsoft/MsQuic-2.6.3-OpenSSL/build/native/bin/x64/msquic.dll" "$<TARGET_FILE_DIR:IdontknowServer>/ThirdParty/Microsoft/MsQuic/msquic.dll")
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/ThirdParty/Microsoft/MsQuic-2.6.4-OpenSSL/build/native/bin/x64/msquic.dll" "$<TARGET_FILE_DIR:IdontknowServer>/ThirdParty/Microsoft/MsQuic/msquic.dll")
         target_compile_options(IdontknowServer PRIVATE /utf-8 /EHsc)
     endif()
 endif()
@@ -396,7 +396,7 @@ if(BUILD_TESTING AND TARGET IdontknowServer)
         add_dependencies(TlsRegression IdontknowServer)
         add_custom_command(TARGET TlsRegression POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:TlsRegression>/ThirdParty/Microsoft/MsQuic"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/ThirdParty/Microsoft/MsQuic-2.6.3-OpenSSL/build/native/bin/x64/msquic.dll" "$<TARGET_FILE_DIR:TlsRegression>/ThirdParty/Microsoft/MsQuic/msquic.dll")
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/ThirdParty/Microsoft/MsQuic-2.6.4-OpenSSL/build/native/bin/x64/msquic.dll" "$<TARGET_FILE_DIR:TlsRegression>/ThirdParty/Microsoft/MsQuic/msquic.dll")
         find_program(IDK_PWSH pwsh)
         if(IDK_PWSH)
             add_test(NAME tls_fixtures COMMAND ${IDK_PWSH} -NoProfile -File "${CMAKE_SOURCE_DIR}/tests/CreateTlsFixtures.ps1")

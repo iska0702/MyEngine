@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 
 #include "Platform/PlatformTypes.h"
 #include <PxPhysicsAPI.h>
@@ -165,7 +166,7 @@ public:
     void AddForce(uint32_t modelId, const DirectX::XMFLOAT3& force);
     void AddImpulse(uint32_t modelId, const DirectX::XMFLOAT3& impulse);
     void AddExplosion(const DirectX::XMFLOAT3& origin, float radius, float strength, float upwardModifier = 0.2f);
-    void ShootProjectile(Renderer* renderer, const DirectX::XMFLOAT3& origin, const DirectX::XMFLOAT3& dir,
+    std::optional<ShapeType> ShootProjectile(Renderer* renderer, const DirectX::XMFLOAT3& origin, const DirectX::XMFLOAT3& dir,
                          float speed = 35.0f, float mass = 25.0f, float radius = 0.35f);
     void SpawnTower(Renderer* renderer, const DirectX::XMFLOAT3& basePos, int width = 3, int height = 6, int depth = 3, float boxSize = 0.8f);
     

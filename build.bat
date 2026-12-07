@@ -199,11 +199,18 @@ call :BUILD_CLIENT_PROC
 exit /b !errorlevel!
 
 :BUILD_CLIENT_PROC
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\Dependencies\FetchMicrosoftGraphicsSDKs.ps1"
+if errorlevel 1 exit /b 1
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\Dependencies\FetchMsQuic.ps1"
 if errorlevel 1 exit /b 1
 
 if not exist "%~dp0ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysX.lib" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\Build\BuildPhysX.ps1"
+    if errorlevel 1 exit /b 1
+)
+
+if not exist "%~dp0ThirdParty\Xiph\opus-1.5.2\build-windows-x64\Release\opus.dll" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\Dependencies\BuildOpus.ps1"
     if errorlevel 1 exit /b 1
 )
 echo.
@@ -244,7 +251,7 @@ if exist Contents\world.pak del /Q Contents\world.pak > nul 2>&1
 if exist license.lic del /Q license.lic > nul 2>&1
 
 :: Pre-compile shaders with DXC into Contents\shaders
-set "DXC_EXE=%WindowsSdkDir%bin\%WindowsSDKVersion%x64\dxc.exe"
+set "DXC_EXE=%~dp0ThirdParty\Microsoft\DXC-1.10.2611.19\build\native\bin\x64\dxc.exe"
 if exist "%DXC_EXE%" (
     echo Compiling shaders...
     "%DXC_EXE%" -T as_6_5 -E ASMain -Fo Contents\shaders\shaders_ASMain.cso ..\shaders\shaders.hlsl > nul
@@ -324,7 +331,7 @@ if exist Contents\world.pak del /Q Contents\world.pak > nul 2>&1
 if exist Contents\*.level del /Q Contents\*.level > nul 2>&1
 
 :: Source files list including Networking and Epic/Steam
-set SOURCES=..\src\Core\main.cpp ..\src\Core\ProjectBuilder.cpp ..\src\Core\Application.cpp ..\src\Core\Window.cpp ..\src\Renderer\Renderer.cpp ..\src\RayTracing\DXR\DXRSystem.cpp ..\src\Upscaling\DLSS\DLSSSystem.cpp ..\src\Upscaling\XeSS\XeSSSystem.cpp ..\src\Storage\DirectStorage\DirectStorageSystem.cpp ..\src\Platform\PlatformUtils.cpp ..\src\Storage\PakCompression.cpp ..\src\Renderer\ModelLoader.cpp ..\src\Renderer\Camera.cpp ..\src\Renderer\CameraSystem.cpp ..\src\Core\Timer.cpp ..\src\Renderer\TextureStreamer.cpp ..\src\Renderer\Texture.cpp ..\src\Sequencer\Sequencer.cpp ..\src\Security\SecuritySystem.cpp ..\src\Security\MBAObfuscator.cpp ..\src\Security\VirtualMachine.cpp ..\src\Security\HardwareID.cpp ..\src\Security\LicenseSystem.cpp ..\src\Rain\RainSystem.cpp ..\src\Rain\WeatherSystem.cpp ..\src\Physics\PhysicsSystem.cpp ..\src\Physics\ClothSystem.cpp ..\src\Physics\HairSystem.cpp ..\src\Physics\CharacterController.cpp ..\src\UI\WebMenuSystem.cpp ..\src\UI\ContentBrowser.cpp ..\src\Level\LevelSystem.cpp ..\src\Storage\SaveSystem.cpp ..\src\Steam\SteamSystem.cpp ..\src\Epic\EpicSystem.cpp ..\src\Discord\DiscordSystem.cpp ..\src\Animation\SkinnedMesh.cpp ..\src\Animation\CharacterAsset.cpp ..\src\Animation\AnimationSystem.cpp ..\src\Animation\BoneClassifierAI.cpp ..\src\Animation\BoneMappingWindow.cpp ..\src\Animation\Ozz\OzzRuntime.cpp ..\src\Animation\Ozz\OzzSerializer.cpp ..\src\Animation\Ozz\OzzImporter.cpp ..\src\Animation\MotionMatching\MotionDatabase.cpp ..\src\Animation\MotionMatching\MotionTrajectory.cpp ..\src\Animation\MotionMatching\MotionMatcher.cpp ..\src\Animation\MotionMatching\MotionController.cpp ..\src\Input\DualSense.cpp ..\src\Input\DualShock.cpp ..\src\Audio\DualSenseAudio.cpp ..\src\Audio\AudioSystem.cpp ..\ThirdParty\Libraries\EngineDependencies\ufbx.c ..\ThirdParty\Libraries\EngineDependencies\lua54\lua-5.4.7\src\onelua.c ..\src\Networking\BitWriter.cpp ..\src\Networking\BitReader.cpp ..\src\Networking\Packet.cpp ..\src\Networking\NetworkSocket.cpp ..\src\Networking\NetworkConnection.cpp ..\src\Networking\NetworkObject.cpp ..\src\Networking\NetworkReplication.cpp ..\src\Networking\ServerAntiCheat.cpp ..\src\Networking\ClientAntiCheat.cpp ..\src\Networking\NetworkServer.cpp ..\src\Networking\NetworkClient.cpp ..\src\Networking\MultiplayerManager.cpp ..\src\Scene\SceneNode.cpp ..\src\Scene\SceneGraph.cpp ..\src\Script\ScriptSystem.cpp ..\src\AI\NavMesh.cpp ..\src\AI\NavAgent.cpp ..\src\AI\NavigationSystem.cpp ..\src\VFX\ParticleEmitter.cpp ..\src\VFX\ParticleSystem.cpp ..\src\Terrain\TerrainSystem.cpp ..\src\PostProcess\PostProcessSystem.cpp ..\src\Asset\AssetRegistry.cpp ..\src\Prefab\Prefab.cpp ..\src\Prefab\PrefabSystem.cpp ..\src\Debug\Profiler.cpp ..\src\Debug\DebugConsole.cpp ..\src\Input\InputMapping.cpp
+set SOURCES=..\src\Core\main.cpp ..\src\Core\ProjectBuilder.cpp ..\src\Core\Application.cpp ..\src\Core\Window.cpp ..\src\Renderer\Renderer.cpp ..\src\RayTracing\DXR\DXRSystem.cpp ..\src\Upscaling\DLSS\DLSSSystem.cpp ..\src\Upscaling\XeSS\XeSSSystem.cpp ..\src\Storage\DirectStorage\DirectStorageSystem.cpp ..\src\Platform\PlatformUtils.cpp ..\src\Storage\PakCompression.cpp ..\src\Renderer\ModelLoader.cpp ..\src\Renderer\Camera.cpp ..\src\Renderer\CameraSystem.cpp ..\src\Core\Timer.cpp ..\src\Renderer\TextureStreamer.cpp ..\src\Renderer\Texture.cpp ..\src\Sequencer\Sequencer.cpp ..\src\Security\SecuritySystem.cpp ..\src\Security\MBAObfuscator.cpp ..\src\Security\VirtualMachine.cpp ..\src\Security\HardwareID.cpp ..\src\Security\LicenseSystem.cpp ..\src\Rain\RainSystem.cpp ..\src\Rain\WeatherSystem.cpp ..\src\Physics\PhysicsSystem.cpp ..\src\Physics\ClothSystem.cpp ..\src\Physics\HairSystem.cpp ..\src\Physics\CharacterController.cpp ..\src\UI\WebMenuSystem.cpp ..\src\UI\ContentBrowser.cpp ..\src\Level\LevelSystem.cpp ..\src\Storage\SaveSystem.cpp ..\src\Steam\SteamSystem.cpp ..\src\Epic\EpicSystem.cpp ..\src\Discord\DiscordSystem.cpp ..\src\Animation\SkinnedMesh.cpp ..\src\Animation\CharacterAsset.cpp ..\src\Animation\AnimationSystem.cpp ..\src\Animation\BoneClassifierAI.cpp ..\src\Animation\BoneMappingWindow.cpp ..\src\Animation\Ozz\OzzRuntime.cpp ..\src\Animation\Ozz\OzzSerializer.cpp ..\src\Animation\Ozz\OzzImporter.cpp ..\src\Animation\MotionMatching\MotionDatabase.cpp ..\src\Animation\MotionMatching\MotionTrajectory.cpp ..\src\Animation\MotionMatching\MotionMatcher.cpp ..\src\Animation\MotionMatching\MotionController.cpp ..\src\Input\DualSense.cpp ..\src\Input\DualShock.cpp ..\src\Audio\DualSenseAudio.cpp ..\src\Audio\AudioSystem.cpp ..\ThirdParty\Libraries\EngineDependencies\ufbx.c ..\ThirdParty\Libraries\EngineDependencies\lua54\lua-5.4.7\src\onelua.c ..\src\Networking\BitWriter.cpp ..\src\Networking\BitReader.cpp ..\src\Networking\Packet.cpp ..\src\Networking\NetworkSocket.cpp ..\src\Networking\NetworkConnection.cpp ..\src\Networking\NetworkObject.cpp ..\src\Networking\NetworkReplication.cpp ..\src\Networking\ServerAntiCheat.cpp ..\src\Networking\ClientAntiCheat.cpp ..\src\Networking\NetworkServer.cpp ..\src\Networking\NetworkClient.cpp ..\src\Networking\MultiplayerManager.cpp ..\src\Scene\SceneNode.cpp ..\src\Scene\SceneGraph.cpp ..\src\Script\ScriptSystem.cpp ..\src\Script\NativeScriptSystem.cpp ..\src\AI\NavMesh.cpp ..\src\AI\NavAgent.cpp ..\src\AI\NavigationSystem.cpp ..\src\VFX\ParticleEmitter.cpp ..\src\VFX\ParticleSystem.cpp ..\src\Terrain\TerrainSystem.cpp ..\src\PostProcess\PostProcessSystem.cpp ..\src\Asset\AssetRegistry.cpp ..\src\Prefab\Prefab.cpp ..\src\Prefab\PrefabSystem.cpp ..\src\Debug\Profiler.cpp ..\src\Debug\DebugConsole.cpp ..\src\Input\InputMapping.cpp
 
 for %%f in (%SOURCES%) do (
     if not exist %%f (
@@ -349,7 +356,7 @@ if "%PLATFORM_TYPE%"=="EPIC" (
     set PLATFORM_DELAYLOAD=
 )
 
-cl.exe /nologo /MP4 /bigobj /Zm300 /EHsc /W3 /utf-8 /DNDEBUG %MODE_DEFINE% /DWIN32_LEAN_AND_MEAN /D_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS /MD /O2 /std:c++20 /DUNICODE /D_UNICODE /I.. /I..\src /I..\src\Core /I..\src\Editor /I..\src\RayTracing /I..\src\Renderer /I..\src\Input /I..\src\Audio /I..\src\Storage /I..\src\Sequencer /I..\ThirdParty\Libraries\EngineDependencies /I..\ThirdParty\Libraries\EngineDependencies\lua54\lua-5.4.7\src /I..\src\imgui /I..\ThirdParty\NVIDIA\streamline-sdk-v2.14.1\include /I..\ThirdParty\Microsoft\AgilitySDK-1.620.1\build\native\include /I..\ThirdParty\Microsoft\DirectX-Headers-1.620.1\include /I..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\sdk\include\FidelityFX /I..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\sdk\include\FidelityFX\gpu /I..\ThirdParty\Intel\XeSS_SDK_3.0.2\inc /I..\ThirdParty\Intel\XeSS_SDK_3.0.2\inc\xess /I..\ThirdParty\Intel\XeSS_SDK_3.0.2\inc\xess_fg /I..\ThirdParty\Intel\XeSS_SDK_3.0.2\inc\xell /I..\ThirdParty\Microsoft\DirectStorage\sdk-package\native\include /I..\ThirdParty\NVIDIA\PhysX\physx\include /I..\ThirdParty\Microsoft\WebView2-1.0.4314.35\build\native\include /I..\ThirdParty\Discord\discord_social_sdk\include %PLATFORM_INC% /Fe"Idontknow.pending.exe" %SOURCES% ..\src\imgui\*.cpp d3d12.lib dxgi.lib user32.lib comdlg32.lib d3dcompiler.lib dxcompiler.lib bcrypt.lib wintrust.lib crypt32.lib hid.lib setupapi.lib cfgmgr32.lib xinput.lib ole32.lib advapi32.lib ws2_32.lib shlwapi.lib iphlpapi.lib ..\ThirdParty\Microsoft\WebView2-1.0.4314.35\build\native\x64\WebView2Loader.dll.lib ..\ThirdParty\NVIDIA\streamline-sdk-v2.14.1\lib\x64\sl.interposer.lib ..\ThirdParty\Intel\XeSS_SDK_3.0.2\lib\libxess.lib ..\ThirdParty\Intel\XeSS_SDK_3.0.2\lib\libxess_fg.lib ..\ThirdParty\Intel\XeSS_SDK_3.0.2\lib\libxell.lib ..\ThirdParty\Intel\XeSS_SDK_3.0.2\lib\libxess_dx11.lib ..\ThirdParty\Microsoft\DirectStorage\sdk-package\native\lib\x64\dstorage.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysX.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysXCommon.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysXExtensions_static.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysXVehicle_static.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysXFoundation.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysXPvdSDK_static.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysXCharacterKinematic_static.lib ..\ThirdParty\Discord\discord_social_sdk\lib\release\discord_partner_sdk.lib %PLATFORM_LIB% /link /MANIFEST:EMBED /MANIFESTINPUT:..\src\Core\app.manifest /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT %PLATFORM_DELAYLOAD% /DELAYLOAD:sl.interposer.dll /DELAYLOAD:libxess.dll /DELAYLOAD:libxess_fg.dll /DELAYLOAD:libxell.dll /DELAYLOAD:libxess_dx11.dll /DELAYLOAD:dstorage.dll /DELAYLOAD:dstoragecore.dll /DELAYLOAD:dxcompiler.dll /DELAYLOAD:WebView2Loader.dll /DELAYLOAD:PhysX.dll /DELAYLOAD:PhysXCommon.dll /DELAYLOAD:PhysXFoundation.dll /DELAYLOAD:discord_partner_sdk.dll /ignore:4199 delayimp.lib > build_log.txt 2>&1
+cl.exe /nologo /MP4 /bigobj /Zm300 /EHsc /W3 /utf-8 /DNDEBUG %MODE_DEFINE% /DWIN32_LEAN_AND_MEAN /D_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS /MD /O2 /std:c++20 /DUNICODE /D_UNICODE /I.. /I..\src /I..\src\Core /I..\src\Editor /I..\src\RayTracing /I..\src\Renderer /I..\src\Input /I..\src\Audio /I..\src\Storage /I..\src\Sequencer /I..\ThirdParty\Libraries\EngineDependencies /I..\ThirdParty\Libraries\EngineDependencies\lua54\lua-5.4.7\src /I..\src\imgui /I..\ThirdParty\NVIDIA\streamline-sdk-v2.14.1\include /I..\ThirdParty\Microsoft\AgilitySDK-1.621.0\build\native\include /I..\ThirdParty\Microsoft\DXC-1.10.2611.19\build\native\include /I..\ThirdParty\Microsoft\DirectX-Headers-1.621.0\include /I..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\sdk\include\FidelityFX /I..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\sdk\include\FidelityFX\gpu /I..\ThirdParty\Intel\XeSS_SDK_3.0.2\inc /I..\ThirdParty\Intel\XeSS_SDK_3.0.2\inc\xess /I..\ThirdParty\Intel\XeSS_SDK_3.0.2\inc\xess_fg /I..\ThirdParty\Intel\XeSS_SDK_3.0.2\inc\xell /I..\ThirdParty\Microsoft\DirectStorage\sdk-package-1.4.0\native\include /I..\ThirdParty\NVIDIA\PhysX\physx\include /I..\ThirdParty\Microsoft\WebView2-1.0.4370.26\build\native\include /I..\ThirdParty\Discord\discord_social_sdk\include %PLATFORM_INC% /Fe"Idontknow.pending.exe" %SOURCES% ..\src\imgui\*.cpp d3d12.lib dxgi.lib user32.lib comdlg32.lib d3dcompiler.lib ..\ThirdParty\Microsoft\DXC-1.10.2611.19\build\native\lib\x64\dxcompiler.lib bcrypt.lib wintrust.lib crypt32.lib hid.lib setupapi.lib cfgmgr32.lib xinput.lib ole32.lib advapi32.lib ws2_32.lib shlwapi.lib iphlpapi.lib ..\ThirdParty\Microsoft\WebView2-1.0.4370.26\build\native\x64\WebView2Loader.dll.lib ..\ThirdParty\NVIDIA\streamline-sdk-v2.14.1\lib\x64\sl.interposer.lib ..\ThirdParty\Intel\XeSS_SDK_3.0.2\lib\libxess.lib ..\ThirdParty\Intel\XeSS_SDK_3.0.2\lib\libxess_fg.lib ..\ThirdParty\Intel\XeSS_SDK_3.0.2\lib\libxell.lib ..\ThirdParty\Intel\XeSS_SDK_3.0.2\lib\libxess_dx11.lib ..\ThirdParty\Microsoft\DirectStorage\sdk-package-1.4.0\native\lib\x64\dstorage.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysX.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysXCommon.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysXExtensions_static.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysXVehicle_static.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysXFoundation.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysXPvdSDK_static.lib ..\ThirdParty\NVIDIA\PhysX\Lib\bin\win.x86_64.vc143.md\release\PhysXCharacterKinematic_static.lib ..\ThirdParty\Discord\discord_social_sdk\lib\release\discord_partner_sdk.lib %PLATFORM_LIB% /link /MANIFEST:EMBED /MANIFESTINPUT:..\src\Core\app.manifest /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT %PLATFORM_DELAYLOAD% /DELAYLOAD:sl.interposer.dll /DELAYLOAD:libxess.dll /DELAYLOAD:libxess_fg.dll /DELAYLOAD:libxell.dll /DELAYLOAD:libxess_dx11.dll /DELAYLOAD:dstorage.dll /DELAYLOAD:dstoragecore.dll /DELAYLOAD:dxcompiler.dll /DELAYLOAD:WebView2Loader.dll /DELAYLOAD:PhysX.dll /DELAYLOAD:PhysXCommon.dll /DELAYLOAD:PhysXFoundation.dll /DELAYLOAD:discord_partner_sdk.dll /ignore:4199 delayimp.lib > build_log.txt 2>&1
 if errorlevel 1 (
     echo Compilation FAILED!
     powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\Build\CleanBuildOutput.ps1" -BuildDirectory "%CD%"
@@ -358,6 +365,12 @@ if errorlevel 1 (
 )
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\Build\RemoveBuildObjects.ps1"
 if errorlevel 1 exit /b 1
+
+if /I "%TARGET_DIR%"=="EditorBuild" (
+    if not exist ScriptSDK mkdir ScriptSDK
+    copy /Y "..\src\Script\NativeScriptAPI.h" "ScriptSDK\NativeScriptAPI.h" > nul
+    if errorlevel 1 exit /b 1
+)
 
 :: Copy DLLs and dependencies into target folder
 if exist ..\build\ThirdParty (
@@ -377,14 +390,10 @@ if exist ..\ThirdParty\Discord\discord_social_sdk\bin\release (
 :: Copy FidelityFX FSR DLLs
 if exist ..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\bin (
     copy /Y ..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\bin\amd_*.dll ThirdParty\AMD\ > nul 2>&1
-    copy /Y ..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\bin\dxcompiler.dll ThirdParty\Microsoft\DirectX\ > nul 2>&1
-    copy /Y ..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\bin\dxil.dll ThirdParty\Microsoft\DirectX\ > nul 2>&1
     copy /Y ..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\bin\WinPixEventRuntime.dll ThirdParty\Microsoft\DirectX\ > nul 2>&1
 )
 if exist ..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\PrebuiltSignedDLL (
     copy /Y ..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\PrebuiltSignedDLL\amd_*.dll ThirdParty\AMD\ > nul 2>&1
-    copy /Y ..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\PrebuiltSignedDLL\dxcompiler.dll ThirdParty\Microsoft\DirectX\ > nul 2>&1
-    copy /Y ..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\PrebuiltSignedDLL\dxil.dll ThirdParty\Microsoft\DirectX\ > nul 2>&1
     copy /Y ..\ThirdParty\AMD\FidelityFX-SDK-v1.1.4\PrebuiltSignedDLL\WinPixEventRuntime.dll ThirdParty\Microsoft\DirectX\ > nul 2>&1
 )
 if exist ThirdParty\AMD\amd_fidelityfx_vk.dll del /Q ThirdParty\AMD\amd_fidelityfx_vk.dll > nul 2>&1
@@ -403,8 +412,12 @@ if exist libxess*.dll del /Q libxess*.dll > nul 2>&1
 if exist libxell.dll del /Q libxell.dll > nul 2>&1
 
 :: Copy DirectStorage DLLs into ThirdParty\Microsoft\DirectStorage\ only
+if not exist ThirdParty\Xiph\Opus mkdir ThirdParty\Xiph\Opus
+copy /Y ..\ThirdParty\Xiph\opus-1.5.2\build-windows-x64\Release\opus.dll ThirdParty\Xiph\Opus\ > nul
+if errorlevel 1 exit /b 1
+copy /Y ..\ThirdParty\Xiph\opus-1.5.2\COPYING ThirdParty\Xiph\Opus\COPYING > nul
 if not exist ThirdParty\Microsoft\DirectStorage mkdir ThirdParty\Microsoft\DirectStorage
-if exist ..\ThirdParty\Microsoft\DirectStorage\sdk-package\native\bin\x64 copy /Y ..\ThirdParty\Microsoft\DirectStorage\sdk-package\native\bin\x64\*.dll ThirdParty\Microsoft\DirectStorage\ > nul 2>&1
+if exist ..\ThirdParty\Microsoft\DirectStorage\sdk-package-1.4.0\native\bin\x64 copy /Y ..\ThirdParty\Microsoft\DirectStorage\sdk-package-1.4.0\native\bin\x64\*.dll ThirdParty\Microsoft\DirectStorage\ > nul 2>&1
 if exist dstorage*.dll del /Q dstorage*.dll > nul 2>&1
 
 :: Embed cryptographic DLL integrity manifest into content archive (Contents\content01.pak)
@@ -495,7 +508,7 @@ if errorlevel 1 (
 )
 
 if not exist ThirdParty\Microsoft\MsQuic mkdir ThirdParty\Microsoft\MsQuic
-copy /Y ..\ThirdParty\Microsoft\MsQuic-2.6.3-OpenSSL\build\native\bin\x64\msquic.dll ThirdParty\Microsoft\MsQuic\ > nul
+copy /Y ..\ThirdParty\Microsoft\MsQuic-2.6.4-OpenSSL\build\native\bin\x64\msquic.dll ThirdParty\Microsoft\MsQuic\ > nul
 if errorlevel 1 exit /b 1
 
 :: Copy default server.cfg and map .pak files into server root

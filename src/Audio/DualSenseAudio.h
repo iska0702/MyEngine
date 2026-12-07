@@ -17,6 +17,10 @@
 
 namespace EngineAudio {
 
+#if defined(_WIN32)
+class DualSenseBluetoothSpeaker;
+#endif
+
 struct AudioDeviceDesc {
     std::wstring id;
     std::string name;
@@ -27,9 +31,9 @@ struct AudioDeviceDesc {
 };
 
 enum class DualSenseChannelRouting {
-    Auto,       // Channels 3-4 if 4-channel DualSense USB, else Channels 1-2
+    Auto,       // Both audio and actuator channels on a four-channel device
     StereoMain, // Channels 1-2 (Headphones/Main)
-    SpeakerOnly,// Channels 3-4 (DualSense Internal Speaker on 4ch USB)
+    SpeakerOnly,// Mono signal on the main pair for the internal speaker
     AllChannels // Broadcast to all channels
 };
 
@@ -60,7 +64,13 @@ public:
     int GetSelectedDeviceIndex() const { return m_selectedDeviceIndex; }
     bool SetSelectedDevice(int index);
     bool SelectDefaultDevice();
-    bool IsDeviceOpen() const { return m_audioClient != nullptr; }
+    bool IsDeviceOpen() const {
+#if defined(_WIN32)
+        return m_running.load() && (IsBluetoothSpeakerSelected() || m_audioClient != nullptr);
+#else
+        return m_audioClient != nullptr;
+#endif
+    }
     const std::string& GetCurrentDeviceName() const { return m_currentDeviceName; }
     bool IsDualSenseDevice() const { return m_isDualSenseDevice; }
     bool IsFallbackSpeaker() const { return !m_isDualSenseDevice && m_audioClient != nullptr; }
@@ -76,6 +86,19 @@ public:
     bool IsGameplaySoundsEnabled() const { return m_gameplaySoundsEnabled; }
     // Bluetooth Audio Management
     bool SelectBluetoothDevice();
+#if defined(_WIN32)
+    bool SelectBluetoothSpeaker();
+    bool SelectControllerSpeaker();
+    bool SelectPlaybackEndpoint(const std::wstring& id);
+    bool IsEndpointMuted() const;
+    bool IsBluetoothSpeakerSelected() const { return m_bluetoothSpeaker != nullptr; }
+#else
+    bool SelectBluetoothSpeaker() { return false; }
+    bool SelectControllerSpeaker() { return false; }
+    bool SelectPlaybackEndpoint(const std::wstring&) { return false; }
+    bool IsEndpointMuted() const { return false; }
+    bool IsBluetoothSpeakerSelected() const { return false; }
+#endif
     bool IsCurrentDeviceBluetooth() const;
     void SetBluetoothAudioEnabled(bool enabled) { m_bluetoothAudioEnabled = enabled; }
     bool IsBluetoothAudioEnabled() const { return m_bluetoothAudioEnabled; }
@@ -143,18 +166,22 @@ private:
     HANDLE m_audioEvent = nullptr;
 
     // Mixing & Sound state
-    std::mutex m_soundMutex;
+    mutable std::mutex m_soundMutex;
     std::vector<ActiveSound> m_activeSounds;
-    float m_masterVolume = 1.0f;
-    DualSenseChannelRouting m_channelRouting = DualSenseChannelRouting::Auto;
-    bool m_gameplaySoundsEnabled = true;
-    bool m_bluetoothAudioEnabled = true;
-    bool m_bluetoothSpeakerSim = true;
+    std::atomic<float> m_masterVolume{1.0f};
+    std::atomic<DualSenseChannelRouting> m_channelRouting{DualSenseChannelRouting::Auto};
+    bool m_gameplaySoundsEnabled = false;
+    std::atomic<bool> m_bluetoothAudioEnabled{true};
+    std::atomic<bool> m_bluetoothSpeakerSim{true};
     int m_bluetoothBufferMs = 80;
     bool m_comInitialized = false;
     std::atomic<float> m_audioEnergy{ 0.0f };
     std::atomic<float> m_bassEnergy{ 0.0f };
     std::atomic<float> m_trebleEnergy{ 0.0f };
+#if defined(_WIN32)
+    std::unique_ptr<DualSenseBluetoothSpeaker> m_bluetoothSpeaker;
+    uint8_t m_savedAudioRouting = 0;
+#endif
 };
 
 } // namespace EngineAudio

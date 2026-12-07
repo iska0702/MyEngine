@@ -16,6 +16,14 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
+#include <cstring>
+
+namespace {
+#include "DualShockSphereSound.inl"
+constexpr size_t kSpeakerReportCount = sizeof(kSphereSpeakerFrames) / sizeof(kSphereSpeakerFrames[0]);
+constexpr size_t kBluetoothAudioReportSize = 462;
+constexpr auto kSpeakerReportPeriod = std::chrono::milliseconds(16);
+}
 
 #pragma comment(lib, "hid.lib")
 #pragma comment(lib, "setupapi.lib")
@@ -121,6 +129,10 @@ void DualShockController::CloseDevice() {
     }
     m_connectionType = DualShockConnection::Disconnected;
     m_physicalConnection = DualShockConnection::Disconnected;
+    m_speakerRequested.store(false);
+    m_speakerSupported = false;
+    m_speakerActive = false;
+    m_speakerFrameCounter = 0;
     m_devicePath.clear();
 
     std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -268,6 +280,9 @@ bool DualShockController::EnumerateAndOpenDevice() {
             m_physicalConnection = DualShockConnection::USB;
         }
         m_connectionType = m_physicalConnection;
+        m_speakerSupported = attributes.VendorID == SONY_VENDOR_ID &&
+            (attributes.ProductID == DUALSHOCK4_GEN1_PRODUCT_ID ||
+             attributes.ProductID == DUALSHOCK4_GEN2_PRODUCT_ID);
 
         {
             std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -286,9 +301,10 @@ bool DualShockController::EnumerateAndOpenDevice() {
 }
 
 void DualShockController::DeviceWorkerThread() {
-    uint8_t inputBuffer[512] = {};
+    std::vector<uint8_t> inputBuffer;
     OVERLAPPED overlapped = {};
     overlapped.hEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+    if (!overlapped.hEvent) return;
 
     while (m_running.load()) {
         if (m_deviceHandle == INVALID_HANDLE_VALUE) {
@@ -299,27 +315,33 @@ void DualShockController::DeviceWorkerThread() {
                 }
                 continue;
             }
+            inputBuffer.resize((std::max)(m_inputReportLength, static_cast<USHORT>(64)));
             m_outputDirty = true;
         }
 
-        DWORD bytesToRead = (std::min)(static_cast<DWORD>(sizeof(inputBuffer)), static_cast<DWORD>(m_inputReportLength > 0 ? m_inputReportLength : 64));
+        UpdateBluetoothSpeaker();
         DWORD bytesRead = 0;
         ResetEvent(overlapped.hEvent);
 
-        BOOL readSuccess = ReadFile(m_deviceHandle, inputBuffer, bytesToRead, &bytesRead, &overlapped);
+        BOOL readSuccess = ReadFile(m_deviceHandle, inputBuffer.data(),
+                                    static_cast<DWORD>(inputBuffer.size()), &bytesRead, &overlapped);
         if (!readSuccess) {
             DWORD err = GetLastError();
             if (err == ERROR_IO_PENDING) {
-                DWORD waitRes = WaitForSingleObject(overlapped.hEvent, 100);
+                DWORD waitRes = WaitForSingleObject(overlapped.hEvent, m_speakerActive ? 4 : 16);
                 if (waitRes == WAIT_OBJECT_0) {
-                    GetOverlappedResult(m_deviceHandle, &overlapped, &bytesRead, FALSE);
-                    readSuccess = TRUE;
-                } else if (waitRes == WAIT_TIMEOUT) {
-                    CancelIo(m_deviceHandle);
-                    continue;
+                    readSuccess = GetOverlappedResult(m_deviceHandle, &overlapped, &bytesRead, FALSE);
+                    if (!readSuccess) {
+                        CloseDevice();
+                        continue;
+                    }
                 } else {
-                    CloseDevice();
-                    continue;
+                    CancelIoEx(m_deviceHandle, &overlapped);
+                    readSuccess = GetOverlappedResult(m_deviceHandle, &overlapped, &bytesRead, TRUE);
+                    if (waitRes != WAIT_TIMEOUT) {
+                        CloseDevice();
+                        continue;
+                    }
                 }
             } else if (err == ERROR_DEVICE_NOT_CONNECTED || err == ERROR_HANDLE_EOF || err == ERROR_INVALID_HANDLE) {
                 CloseDevice();
@@ -331,7 +353,7 @@ void DualShockController::DeviceWorkerThread() {
         }
 
         if (readSuccess && bytesRead > 0) {
-            ParseInputReport(inputBuffer, bytesRead);
+            ParseInputReport(inputBuffer.data(), bytesRead);
         }
 
         // Periodic lightbar refresh
@@ -347,9 +369,11 @@ void DualShockController::DeviceWorkerThread() {
         }
     }
 
-    if (overlapped.hEvent) {
-        CloseHandle(overlapped.hEvent);
+    if (m_speakerActive) {
+        m_speakerActive = false;
+        SendOutputReport(true);
     }
+    CloseHandle(overlapped.hEvent);
 }
 
 void DualShockController::ParseInputReport(const uint8_t* data, size_t size) {
@@ -567,8 +591,85 @@ void DualShockController::ParseInputReport(const uint8_t* data, size_t size) {
     }
 }
 
-void DualShockController::SendOutputReport() {
-    if (m_deviceHandle == INVALID_HANDLE_VALUE) return;
+void DualShockController::SealBluetoothReport(uint8_t* report, size_t size) {
+    uint8_t checksumInput[kBluetoothAudioReportSize - 3];
+    const size_t payloadSize = size - 4;
+    checksumInput[0] = 0xA2;
+    std::memcpy(checksumInput + 1, report, payloadSize);
+    const uint32_t crc = CalculateCRC32(checksumInput, payloadSize + 1);
+    for (size_t i = 0; i < 4; ++i) {
+        report[payloadSize + i] = static_cast<uint8_t>(crc >> (i * 8));
+    }
+}
+
+bool DualShockController::WriteHidReport(const uint8_t* report, DWORD size) {
+    OVERLAPPED operation = {};
+    operation.hEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+    if (!operation.hEvent) return false;
+
+    auto write = [&](const uint8_t* data, DWORD length) {
+        ResetEvent(operation.hEvent);
+        DWORD written = 0;
+        BOOL complete = WriteFile(m_deviceHandle, data, length, &written, &operation);
+        if (!complete && GetLastError() == ERROR_IO_PENDING) {
+            if (WaitForSingleObject(operation.hEvent, 12) != WAIT_OBJECT_0)
+                CancelIoEx(m_deviceHandle, &operation);
+            complete = GetOverlappedResult(m_deviceHandle, &operation, &written, TRUE);
+        }
+        return complete && written == length;
+    };
+
+    bool sent = write(report, size);
+    if (!sent && m_outputReportLength > size) {
+        // Some Windows HID transports require the descriptor's maximum report size.
+        std::vector<uint8_t> padded(m_outputReportLength);
+        std::memcpy(padded.data(), report, size);
+        sent = write(padded.data(), m_outputReportLength);
+    }
+    CloseHandle(operation.hEvent);
+    return sent;
+}
+
+void DualShockController::UpdateBluetoothSpeaker() {
+    const bool requested = m_speakerRequested.exchange(false);
+    if (!m_speakerSupported || m_physicalConnection != DualShockConnection::Bluetooth) return;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (requested && !m_speakerActive) {
+        m_speakerActive = true;
+        if (!SendOutputReport()) {
+            m_speakerActive = false;
+            return;
+        }
+        m_nextSpeakerReport = std::chrono::steady_clock::now() + kSpeakerReportPeriod;
+        m_speakerReportIndex = 0;
+        return;
+    }
+    if (!m_speakerActive || now < m_nextSpeakerReport) return;
+    if (m_speakerReportIndex == kSpeakerReportCount) {
+        m_speakerActive = false;
+        SendOutputReport(true);
+        return;
+    }
+
+    // Sony DS4 Bluetooth speaker report. Four SBC frames cover 16 ms.
+    uint8_t report[kBluetoothAudioReportSize] = {0x17, 0x44, 0xA0, 0, 0, 0x02};
+    report[3] = static_cast<uint8_t>(m_speakerFrameCounter);
+    report[4] = static_cast<uint8_t>(m_speakerFrameCounter >> 8);
+    std::memcpy(report + 6, kSphereSpeakerFrames[m_speakerReportIndex], sizeof(kSphereSpeakerFrames[0]));
+    SealBluetoothReport(report, sizeof(report));
+    if (!WriteHidReport(report, sizeof(report))) {
+        m_speakerActive = false;
+        SendOutputReport(true);
+        return;
+    }
+    m_speakerFrameCounter += 4;
+    ++m_speakerReportIndex;
+    m_nextSpeakerReport = (std::max)(m_nextSpeakerReport + kSpeakerReportPeriod, now + std::chrono::milliseconds(8));
+}
+
+bool DualShockController::SendOutputReport(bool updateSpeaker) {
+    if (m_deviceHandle == INVALID_HANDLE_VALUE) return false;
 
     std::lock_guard<std::mutex> lock(m_outputMutex);
     m_outputDirty = false;
@@ -577,8 +678,13 @@ void DualShockController::SendOutputReport() {
         // Bluetooth Output Report: ID 0x11, 78 bytes total with CRC32
         uint8_t report[78] = {};
         report[0] = 0x11;
-        report[1] = 0x80; // Polling rate control
+        report[1] = 0xC4; // HID data, CRC, 4 ms polling
         report[3] = 0x07; // Enable rumble and lightbar
+        if (m_speakerActive || updateSpeaker) {
+            report[2] = m_speakerActive ? 0xA0 : 0;
+            report[3] |= 0xF0;
+            report[24] = m_speakerActive ? 80 : 0;
+        }
 
         // Motor vibration
         report[6] = m_smallRumble; // Right light motor
@@ -589,19 +695,8 @@ void DualShockController::SendOutputReport() {
         report[9] = m_lightbarG;
         report[10] = m_lightbarB;
 
-        // Compute CRC32 on header 0xA2 + 74 bytes of report
-        uint8_t crcData[75];
-        crcData[0] = 0xA2; // Bluetooth HID Output Header
-        memcpy(&crcData[1], report, 74);
-        uint32_t crc = CalculateCRC32(crcData, 75);
-
-        report[74] = static_cast<uint8_t>(crc & 0xFF);
-        report[75] = static_cast<uint8_t>((crc >> 8) & 0xFF);
-        report[76] = static_cast<uint8_t>((crc >> 16) & 0xFF);
-        report[77] = static_cast<uint8_t>((crc >> 24) & 0xFF);
-
-        DWORD bytesWritten = 0;
-        WriteFile(m_deviceHandle, report, sizeof(report), &bytesWritten, nullptr);
+        SealBluetoothReport(report, sizeof(report));
+        return WriteHidReport(report, sizeof(report));
     } else {
         // USB Output Report: ID 0x05, 32 bytes
         uint8_t report[32] = {};
@@ -615,8 +710,7 @@ void DualShockController::SendOutputReport() {
         report[7] = m_lightbarG;
         report[8] = m_lightbarB;
 
-        DWORD bytesWritten = 0;
-        WriteFile(m_deviceHandle, report, sizeof(report), &bytesWritten, nullptr);
+        return WriteHidReport(report, sizeof(report));
     }
 }
 

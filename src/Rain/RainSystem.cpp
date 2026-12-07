@@ -648,6 +648,7 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
     m_debugStats.isLightningActive = m_weather.IsLightningActive();
 
     if (!m_settings.enabled) {
+        m_snowVolumeInitialized = false;
         m_debugStats.activeParticles = 0;
         m_debugStats.activeSplashes = 0;
         m_debugStats.activeRunoffs = 0;
@@ -671,7 +672,8 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
     size_t maxAllowed = m_maxStreaks > 0 ? m_maxStreaks : 100000;
     targetCount = (std::max)(size_t(1000), (std::min)(maxAllowed, targetCount));
 
-    if (m_particles.size() != targetCount) {
+    const size_t previousCount = m_particles.size();
+    if (previousCount != targetCount) {
         ReallocateParticles(targetCount);
     }
 
@@ -695,8 +697,17 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
     float maxX = cameraPos.x + areaR;
     float minZ = cameraPos.z - areaR;
     float maxZ = cameraPos.z + areaR;
-    float minY = -0.5f; // Always allow rain to reach ground level (y=0) regardless of camera height
-    float maxY = (std::max)(cameraPos.y + areaH, 18.0f);
+    const float minY = isSnow ? (std::max)(-.5f, cameraPos.y - areaH * .5f) : -.5f;
+    const float maxY = isSnow ? (std::max)(minY + 1.f, cameraPos.y + areaH) : (std::max)(cameraPos.y + areaH, 18.f);
+    const bool seedSnow = isSnow && !m_snowVolumeInitialized;
+    m_snowVolumeInitialized = isSnow;
+    const auto randomUnit = [] { return static_cast<float>(rand()) / RAND_MAX; };
+    const auto wrap = [](float coordinate, float low, float high) {
+        const float span = high - low;
+        float offset = std::fmod(coordinate - low, span);
+        if (offset < 0.f) offset += span;
+        return low + offset;
+    };
 
     // 3. Update Particles & Collisions
     m_streakVertices.clear();
@@ -706,6 +717,26 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
 
     for (size_t i = 0; i < m_particles.size(); ++i) {
         RainDrop& drop = m_particles[i];
+        bool recycledSnow = false;
+        if (isSnow) {
+            if (seedSnow || i >= previousCount) {
+                drop.position = {std::lerp(minX, maxX, randomUnit()), std::lerp(minY, maxY, randomUnit()),
+                    std::lerp(minZ, maxZ, randomUnit())};
+                recycledSnow = true;
+            }
+            // Keep flakes in world space until they leave the camera's volume.
+            // Recycle across the opposite edge at the same height.
+            if (areaR > .01f && (drop.position.x < minX || drop.position.x > maxX ||
+                                drop.position.z < minZ || drop.position.z > maxZ)) {
+                drop.position.x = wrap(drop.position.x, minX, maxX);
+                drop.position.z = wrap(drop.position.z, minZ, maxZ);
+                recycledSnow = true;
+            }
+            if (drop.position.y < minY || drop.position.y > maxY) {
+                drop.position.y = wrap(drop.position.y, minY, maxY);
+                recycledSnow = true;
+            }
+        }
 
         // Velocity: Wind + Gravity + Drop seed variation
         drop.velocity.x = windFinal.x + (drop.randomSeed - 0.5f) * 1.5f;
@@ -723,6 +754,10 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
         drop.position.x += drop.velocity.x * dt;
         drop.position.y += drop.velocity.y * dt;
         drop.position.z += drop.velocity.z * dt;
+        if (recycledSnow) {
+            // Check the new column for shelter without tracing across the map.
+            prevPos = {drop.position.x, maxY, drop.position.z};
+        }
 
         bool collided = false;
         bool sheltered = false;
@@ -794,7 +829,7 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
         }
 
         // Volume boundary wrapping
-        if (drop.position.y < minY || drop.position.x < minX || drop.position.x > maxX || drop.position.z < minZ || drop.position.z > maxZ) {
+        if (!isSnow && (drop.position.y < minY || drop.position.x < minX || drop.position.x > maxX || drop.position.z < minZ || drop.position.z > maxZ)) {
             drop.position.y = maxY;
             drop.position.x = cameraPos.x + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
             drop.position.z = cameraPos.z + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;

@@ -152,11 +152,11 @@ A DirectX 12-capable GPU is needed to run the editor's graphics features. DXR, m
 
 ## Build the Windows editor
 
-Microsoft dependencies used by the Windows client are pinned to Agility SDK 1.620.1,
-DirectX-Headers 1.620.1, DirectStorage 1.3.0, WebView2 SDK 1.0.4314.35 and
-MsQuic 2.6.3 (OpenSSL). Install Agility with `tools/Graphics/InstallAgilitySDK.ps1`,
-WebView2 and DirectX-Headers with `tools/Dependencies/FetchMicrosoftGraphicsSDKs.ps1`,
-and MsQuic with `tools/Dependencies/FetchMsQuic.ps1`. DirectStorage is installed separately.
+Microsoft dependencies used by the Windows client are pinned to Agility SDK 1.621.0,
+DirectX-Headers 1.621.0, DirectStorage 1.4.0, WebView2 SDK 1.0.4370.26,
+DXC 1.10.2611.19, and MsQuic 2.6.4 (OpenSSL). The batch build fetches these packages.
+For a manual setup, run `tools/Dependencies/FetchMicrosoftGraphicsSDKs.ps1` and
+`tools/Dependencies/FetchMsQuic.ps1`.
 
 When supported by Windows and the active driver, DirectX Dump Files are retained by
 the editor in `%LOCALAPPDATA%\CrashDumps` after a GPU timeout. They can be opened in

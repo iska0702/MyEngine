@@ -18,6 +18,7 @@ int RunEditorDataRegression() {
     model.ragdollSettings.useProjectDefaults=false;model.ragdollSettings.mass=95;model.ragdollSettings.radius=.12f;model.ragdollSettings.jointLimit=65;model.ragdollSettings.gravity=false;
     model.collider.offset={.25f,1.5f,-2}; model.collider.size={2,.5f,3};
     model.albedoPath="Content/Textures/wall color.png";model.roughness=.73f;model.metallic=.15f;
+    model.gameplay.nativeScripts={"Rotate", "Player Controller"};
     source.entities.push_back(model);
     EngineRender::PointLight point;point.name="Warm key light";point.position={2,3,4};point.intensity=7;point.enabled=false;
     EngineRender::SpotLight spot;spot.name="Spot \"accent\"";spot.innerAngle=12;spot.outerAngle=30;spot.direction={1,-1,0};
@@ -35,6 +36,7 @@ int RunEditorDataRegression() {
     Check(loaded.Deserialize(source.Serialize()),"level deserialize");
     Check(loaded.entities.size()==1,"entity count");
     const auto& m=loaded.entities[0];
+    Check(m.gameplay.nativeScripts==model.gameplay.nativeScripts,"C++ script assignments lost");
     Check(m.collider.offset.y==1.5f && m.collider.size.z==3,"collider settings lost in level save");
     Check(m.physicsShapeType==4 && m.physicsBodyType==1,"physics type lost");
     Check(m.physicsMass==85 && m.physicsLinearDamping==.8f && m.physicsAngularDamping==1.2f,"physics mass or damping lost");

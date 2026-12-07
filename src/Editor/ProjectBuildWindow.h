@@ -17,7 +17,7 @@ inline void DrawProjectBuild(HWND owner,const std::function<bool()>& saveScene){
         ImGui::BeginDisabled(snapshot.running);
         char path[32768]{};strncpy_s(path,buildProjectPath.c_str(),_TRUNCATE);
         if(ImGui::InputText("Project (.idkp)",path,sizeof(path)))buildProjectPath=path;
-        ImGui::SameLine();if(ImGui::Button("Browse...")){auto file=PickProject(false,owner);if(!file.empty())try{auto project=Project::Load(file);ShowProjectBuild(project);}catch(const std::exception& error){buildWindowError=error.what();}}
+        ImGui::SameLine();if(ImGui::Button("Browse...")){auto file=PickProject(owner);if(!file.empty())try{auto project=Project::Load(file);ShowProjectBuild(project);}catch(const std::exception& error){buildWindowError=error.what();}}
         std::error_code configError;
         bool configMatches=!buildDraft.file.empty()&&fs::equivalent(Path(buildProjectPath),buildDraft.file,configError);
         if(!configMatches){

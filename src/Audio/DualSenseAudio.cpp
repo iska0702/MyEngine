@@ -11,10 +11,16 @@
 #include <cmath>
 #include <algorithm>
 #include <random>
+#include <chrono>
+#include <filesystem>
+#include "Input/DualSense.h"
+#include "DualSenseBluetoothReport.h"
 
 #pragma comment(lib, "ole32.lib")
 
 namespace EngineAudio {
+
+#include "DualSenseBluetoothSpeaker.inl"
 
 // PKEY_Device_FriendlyName defined via Functiondiscoverykeys_devpkey.h or fallback
 #ifndef PKEY_Device_FriendlyName
@@ -280,6 +286,100 @@ bool DualSenseAudioSystem::SelectBluetoothDevice() {
     return SelectDefaultDevice();
 }
 
+bool DualSenseAudioSystem::SelectBluetoothSpeaker() {
+    if (!m_bluetoothAudioEnabled) return false;
+    if (IsBluetoothSpeakerSelected() && IsDeviceOpen()) return true;
+    auto speaker = std::make_unique<DualSenseBluetoothSpeaker>();
+    if (!speaker->Open()) return false;
+    std::array<float, DualSenseBluetoothReport::Frames * 2> silent{};
+    if (!speaker->Write(silent.data())) return false;
+
+    CloseAudioDevice();
+    auto& controller = EngineInput::DualSenseController::Get();
+    m_savedAudioRouting = controller.GetAudioRouting();
+    controller.SetAudioRouting(0x30);
+    m_selectedDeviceIndex = -1;
+    m_currentDeviceName = "DualSense controller speaker (Bluetooth HID)";
+    m_isDualSenseDevice = true;
+    m_isBluetoothDevice = true;
+    m_sampleRate = DualSenseBluetoothSpeaker::SampleRate;
+    m_deviceChannels = 2;
+    m_bluetoothSpeaker = std::move(speaker);
+    m_running = true;
+    m_audioThread = std::thread([this] {
+        std::array<float, DualSenseBluetoothReport::Frames * 2> samples{};
+        auto next = std::chrono::steady_clock::now();
+        int tail = 0;
+        while (m_running) {
+            if (IsPlayingSound()) tail = 2;
+            if (tail > 0) {
+                samples.fill(0.f);
+                MixAudio(samples.data(), DualSenseBluetoothReport::Frames);
+                if (!m_bluetoothSpeaker->Write(samples.data())) break;
+                --tail;
+            } else {
+                m_audioEnergy = 0.f;
+                m_bassEnergy = 0.f;
+                m_trebleEnergy = 0.f;
+            }
+            next += DualSenseBluetoothSpeaker::Period;
+            const auto now = std::chrono::steady_clock::now();
+            if (next < now) next = now + DualSenseBluetoothSpeaker::Period;
+            std::this_thread::sleep_until(next);
+        }
+        m_running = false;
+    });
+    return true;
+}
+
+bool DualSenseAudioSystem::SelectPlaybackEndpoint(const std::wstring& id) {
+    if (id.empty()) return false;
+    if (IsDeviceOpen() && m_audioDevice) {
+        LPWSTR activeId = nullptr;
+        if (SUCCEEDED(m_audioDevice->GetId(&activeId)) && activeId) {
+            const bool alreadySelected = id == activeId;
+            CoTaskMemFree(activeId);
+            if (alreadySelected) return true;
+        }
+    }
+    RefreshAudioDevices();
+    const auto device = std::find_if(m_devices.begin(), m_devices.end(),
+        [&](const auto& candidate) { return candidate.id == id; });
+    return device != m_devices.end() && SetSelectedDevice(static_cast<int>(device - m_devices.begin()));
+}
+
+bool DualSenseAudioSystem::SelectControllerSpeaker() {
+    auto& controller = EngineInput::DualSenseController::Get();
+    if (!controller.HasNativeOutput()) return false;
+    if (controller.GetPhysicalConnectionType() == EngineInput::DualSenseConnection::Bluetooth)
+        return SelectBluetoothSpeaker();
+    if (controller.GetPhysicalConnectionType() != EngineInput::DualSenseConnection::USB) return false;
+
+    if (!IsDualSenseDevice() || IsBluetoothSpeakerSelected() || !IsDeviceOpen()) {
+        RefreshAudioDevices();
+        const auto device = std::find_if(m_devices.begin(), m_devices.end(),
+            [](const auto& candidate) { return candidate.isDualSense && !candidate.isBluetooth; });
+        if (device == m_devices.end() || !SetSelectedDevice(static_cast<int>(device - m_devices.begin()))) return false;
+    }
+    controller.SetSpeakerVolume(0x64);
+    controller.SetAudioRouting(0x30);
+    SetChannelRouting(DualSenseChannelRouting::SpeakerOnly);
+    return true;
+}
+
+bool DualSenseAudioSystem::IsEndpointMuted() const {
+    if (!m_audioDevice) return false;
+    IAudioEndpointVolume* volume = nullptr;
+    if (FAILED(m_audioDevice->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+        reinterpret_cast<void**>(&volume)))) return false;
+    BOOL muted = FALSE;
+    float gain = 1.f;
+    volume->GetMute(&muted);
+    volume->GetMasterVolumeLevelScalar(&gain);
+    volume->Release();
+    return muted || gain <= 0.f;
+}
+
 bool DualSenseAudioSystem::IsCurrentDeviceBluetooth() const {
     return m_isBluetoothDevice;
 }
@@ -305,10 +405,6 @@ bool DualSenseAudioSystem::OpenAudioDevice(const std::wstring& deviceId) {
         hr = m_deviceEnumerator->GetDefaultAudioEndpoint(eRender, eConsole, &m_audioDevice);
     } else {
         hr = m_deviceEnumerator->GetDevice(deviceId.c_str(), &m_audioDevice);
-        if (FAILED(hr) || !m_audioDevice) {
-            // Fallback to default audio endpoint if specified endpoint ID is unavailable
-            hr = m_deviceEnumerator->GetDefaultAudioEndpoint(eRender, eConsole, &m_audioDevice);
-        }
     }
 
     if (FAILED(hr) || !m_audioDevice) return false;
@@ -456,14 +552,12 @@ bool DualSenseAudioSystem::OpenAudioDevice(const std::wstring& deviceId) {
 }
 
 void DualSenseAudioSystem::CloseAudioDevice() {
-    if (m_running.load()) {
-        m_running.store(false);
-        if (m_audioEvent) {
-            SetEvent(m_audioEvent);
-        }
-        if (m_audioThread.joinable()) {
-            m_audioThread.join();
-        }
+    m_running.store(false);
+    if (m_audioEvent) SetEvent(m_audioEvent);
+    if (m_audioThread.joinable()) m_audioThread.join();
+    if (m_bluetoothSpeaker) {
+        m_bluetoothSpeaker.reset();
+        EngineInput::DualSenseController::Get().SetAudioRouting(m_savedAudioRouting);
     }
 
     if (m_audioClient) {
@@ -511,6 +605,7 @@ void DualSenseAudioSystem::AudioThread() {
 
         UINT32 padding = 0;
         HRESULT hr = m_audioClient->GetCurrentPadding(&padding);
+        if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED) break;
         if (FAILED(hr)) continue;
 
         UINT32 framesAvailable = (m_bufferFrameCount > padding) ? (m_bufferFrameCount - padding) : 0;
@@ -518,6 +613,7 @@ void DualSenseAudioSystem::AudioThread() {
 
         BYTE* pData = nullptr;
         hr = m_renderClient->GetBuffer(framesAvailable, &pData);
+        if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED) break;
         if (FAILED(hr) || !pData) continue;
 
         size_t totalSamples = static_cast<size_t>(framesAvailable) * m_deviceChannels;
@@ -529,10 +625,16 @@ void DualSenseAudioSystem::AudioThread() {
         MixAudio(mixBuffer.data(), framesAvailable);
 
         // Convert mixed float buffer to hardware format
-        if (m_isFloatFormat || m_bitsPerSample == 32) {
+        if (m_isFloatFormat) {
             float* pOutFloat = reinterpret_cast<float*>(pData);
             for (size_t i = 0; i < totalSamples; ++i) {
                 pOutFloat[i] = std::clamp(mixBuffer[i], -1.0f, 1.0f);
+            }
+        } else if (m_bitsPerSample == 32) {
+            auto* output = reinterpret_cast<int32_t*>(pData);
+            for (size_t i = 0; i < totalSamples; ++i) {
+                const double sample = std::clamp(static_cast<double>(mixBuffer[i]), -1.0, 1.0);
+                output[i] = static_cast<int32_t>(sample * 2147483647.0);
             }
         } else if (m_bitsPerSample == 16) {
             int16_t* pOut16 = reinterpret_cast<int16_t*>(pData);
@@ -551,8 +653,10 @@ void DualSenseAudioSystem::AudioThread() {
             }
         }
 
-        m_renderClient->ReleaseBuffer(framesAvailable, 0);
+        hr = m_renderClient->ReleaseBuffer(framesAvailable, 0);
+        if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED) break;
     }
+    m_running = false;
 
     if (SUCCEEDED(hrCo)) {
         CoUninitialize();
@@ -566,6 +670,8 @@ void DualSenseAudioSystem::MixAudio(float* outputBuffer, size_t frameCount) {
         float prev = m_audioEnergy.load();
         if (prev > 0.001f) m_audioEnergy.store(prev * 0.85f);
         else m_audioEnergy.store(0.0f);
+        m_bassEnergy = 0.f;
+        m_trebleEnergy = 0.f;
         return;
     }
 
@@ -603,7 +709,7 @@ void DualSenseAudioSystem::MixAudio(float* outputBuffer, size_t frameCount) {
 
                 size_t outOffset = frame * m_deviceChannels;
                 if (m_deviceChannels >= 4) {
-                    switch (m_channelRouting) {
+                    switch (m_channelRouting.load()) {
                         case DualSenseChannelRouting::SpeakerOnly:
                         case DualSenseChannelRouting::StereoMain:
                             // Channels 0 & 1 = DualSense hardware speaker & 3.5mm headphone jack
@@ -662,10 +768,13 @@ void DualSenseAudioSystem::MixAudio(float* outputBuffer, size_t frameCount) {
 
                 float sampleL = (s0L + (s1L - s0L) * frac) * sound.volume * m_masterVolume;
                 float sampleR = (s0R + (s1R - s0R) * frac) * sound.volume * m_masterVolume;
+                if (IsBluetoothSpeakerSelected() || m_channelRouting.load() == DualSenseChannelRouting::SpeakerOnly) {
+                    sampleL = sampleR = (sampleL + sampleR) * .5f;
+                }
 
                 size_t outOffset = frame * m_deviceChannels;
                 if (m_deviceChannels >= 4) {
-                    switch (m_channelRouting) {
+                    switch (m_channelRouting.load()) {
                         case DualSenseChannelRouting::SpeakerOnly:
                         case DualSenseChannelRouting::StereoMain:
                             // Channels 0 & 1 = DualSense hardware speaker & 3.5mm headphone jack
@@ -712,7 +821,7 @@ void DualSenseAudioSystem::MixAudio(float* outputBuffer, size_t frameCount) {
     // Applies a bandpass filter mimicking the DualSense internal speaker
     // response: roll-off below ~200Hz and above ~6.5kHz with 3kHz resonance
     // -----------------------------------------------------------------------
-    if (m_isBluetoothDevice && m_bluetoothAudioEnabled && m_bluetoothSpeakerSim && m_sampleRate > 0) {
+    if (m_isBluetoothDevice && !IsBluetoothSpeakerSelected() && m_bluetoothAudioEnabled && m_bluetoothSpeakerSim && m_sampleRate > 0) {
         // Simple 2-pole IIR bandpass simulation stored as thread-local state
         // HP cutoff ~200Hz, LP cutoff ~6500Hz + mid-resonance boost at ~3kHz
         static float s_hp1 = 0.0f, s_hp2 = 0.0f;  // high-pass filter state (remove sub-bass)
@@ -1112,6 +1221,7 @@ void DualSenseAudioSystem::PlayMelodyDemo() {
 }
 
 bool DualSenseAudioSystem::IsPlayingSound() const {
+    std::lock_guard<std::mutex> lock(m_soundMutex);
     return !m_activeSounds.empty();
 }
 

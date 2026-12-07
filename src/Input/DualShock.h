@@ -11,6 +11,7 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#include <chrono>
 
 namespace EngineInput {
 
@@ -117,6 +118,11 @@ public:
     // Connection & Device Info
     bool IsConnected() const { return m_currentState.connection != DualShockConnection::Disconnected; }
     DualShockConnection GetConnectionType() const { return m_currentState.connection; }
+    void PlayBluetoothSphereSound() {
+#if defined(_WIN32)
+        m_speakerRequested.store(true);
+#endif
+    }
     const std::string& GetDevicePath() const { return m_devicePath; }
     const std::wstring& GetProductString() const { return m_productString; }
 
@@ -170,7 +176,10 @@ private:
     bool EnumerateAndOpenDevice();
     void CloseDevice();
     void ParseInputReport(const uint8_t* data, size_t size);
-    void SendOutputReport();
+    bool SendOutputReport(bool updateSpeaker = false);
+    bool WriteHidReport(const uint8_t* report, DWORD size);
+    static void SealBluetoothReport(uint8_t* report, size_t size);
+    void UpdateBluetoothSpeaker();
 #endif
 
     void ApplyDeadzone(float rawX, float rawY, float deadzone, float& outX, float& outY);
@@ -189,6 +198,12 @@ private:
 
     std::atomic<bool> m_running{ false };
     std::thread m_workerThread;
+    std::atomic<bool> m_speakerRequested{false};
+    bool m_speakerSupported = false;
+    bool m_speakerActive = false;
+    size_t m_speakerReportIndex = 0;
+    uint16_t m_speakerFrameCounter = 0;
+    std::chrono::steady_clock::time_point m_nextSpeakerReport;
 #endif
 
     std::mutex m_stateMutex;
@@ -204,7 +219,7 @@ private:
     uint8_t m_lightbarR = 0;
     uint8_t m_lightbarG = 64;
     uint8_t m_lightbarB = 255;
-    bool m_outputDirty = true;
+    std::atomic<bool> m_outputDirty{true};
 
     float m_stickDeadzone = 0.08f;
     float m_triggerDeadzone = 0.05f;

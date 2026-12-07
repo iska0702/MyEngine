@@ -16,7 +16,7 @@
 #include <windows.h>
 // D3D12 loads the matching signed Agility runtime before device creation.
 extern "C" {
-__declspec(dllexport) extern const UINT D3D12SDKVersion=620;
+__declspec(dllexport) extern const UINT D3D12SDKVersion=621;
 __declspec(dllexport) extern const char* D3D12SDKPath=".\\ThirdParty\\Microsoft\\Agility\\";
 }
 #include "Security/SecuritySystem.h"
@@ -93,7 +93,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
 
 
 #if defined(ENGINE_EDITOR)
-    // Native project packaging does not initialize the renderer or invoke a compiler.
+    // Project packaging runs without initializing the renderer.
     {
         int count=0;auto args=CommandLineToArgvW(GetCommandLineW(),&count);
         std::filesystem::path buildProject,runtimeSource,cooker;std::string buildPlatform;
@@ -134,7 +134,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
         }
         if(args)LocalFree(args);
 #if defined(ENGINE_EDITOR)
-        if(!createPath.empty())EngineProject::Create(createPath,EngineProject::ExecutableDirectory().parent_path()/"Templates/Default/Content");
+        if (!createPath.empty()) {
+            const auto templates = EngineProject::ProjectTemplateContent();
+            if (createPath.extension() == L".idkp") EngineProject::Create(createPath, templates);
+            else EngineProject::CreateInFolder(createPath, templates);
+        }
 #endif
         if(!projectPath.empty())EngineProject::Open(projectPath);
 #if defined(ENGINE_EDITOR)

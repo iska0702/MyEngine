@@ -513,10 +513,10 @@ void PhysicsSystem::AddExplosion(const DirectX::XMFLOAT3& origin, float radius, 
     }
 }
 
-void PhysicsSystem::ShootProjectile(Renderer* renderer, const DirectX::XMFLOAT3& origin, const DirectX::XMFLOAT3& dir,
+std::optional<ShapeType> PhysicsSystem::ShootProjectile(Renderer* renderer, const DirectX::XMFLOAT3& origin, const DirectX::XMFLOAT3& dir,
                                    float speed, float mass, float radius)
 {
-    if (!renderer || !m_scene || !m_physics) return;
+    if (!renderer || !m_scene || !m_physics) return std::nullopt;
 
     DirectX::XMVECTOR vDir = DirectX::XMVector3Normalize(DirectX::XMLoadFloat3(&dir));
     DirectX::XMFLOAT3 fDir;
@@ -580,6 +580,7 @@ void PhysicsSystem::ShootProjectile(Renderer* renderer, const DirectX::XMFLOAT3&
         }
     }
 
+    std::optional<ShapeType> firedShape;
     if (targetModel) {
         DirectX::XMFLOAT3 velocity = { fDir.x * speed, fDir.y * speed, fDir.z * speed };
         auto it = m_actors.find(targetModel->modelId);
@@ -589,11 +590,13 @@ void PhysicsSystem::ShootProjectile(Renderer* renderer, const DirectX::XMFLOAT3&
                 dyn->setLinearVelocity(XM3ToPx(velocity));
                 dyn->setAngularVelocity(physx::PxVec3(0.0f, 0.0f, 0.0f));
                 dyn->wakeUp();
+                firedShape = static_cast<ShapeType>(targetModel->physicsShapeType);
             }
         }
     }
 
     renderer->InvalidateRaytracingScene();
+    return firedShape;
 }
 
 void PhysicsSystem::SpawnTower(Renderer* renderer, const DirectX::XMFLOAT3& basePos, int width, int height, int depth, float boxSize) {
@@ -1039,7 +1042,7 @@ void PhysicsSystem::SetActorTransform(uint32_t, const DirectX::XMFLOAT3&, const 
 void PhysicsSystem::AddForce(uint32_t, const DirectX::XMFLOAT3&) {}
 void PhysicsSystem::AddImpulse(uint32_t, const DirectX::XMFLOAT3&) {}
 void PhysicsSystem::AddExplosion(const DirectX::XMFLOAT3&, float, float, float) {}
-void PhysicsSystem::ShootProjectile(Renderer*, const DirectX::XMFLOAT3&, const DirectX::XMFLOAT3&, float, float, float) {}
+std::optional<ShapeType> PhysicsSystem::ShootProjectile(Renderer*, const DirectX::XMFLOAT3&, const DirectX::XMFLOAT3&, float, float, float) { return std::nullopt; }
 void PhysicsSystem::SpawnTower(Renderer*, const DirectX::XMFLOAT3&, int, int, int, float) {}
 bool PhysicsSystem::Raycast(const DirectX::XMFLOAT3&, const DirectX::XMFLOAT3&, float, RaycastHitInfo&) { return false; }
 float PhysicsSystem::VehicleRPM(uint32_t)const{return 0;}

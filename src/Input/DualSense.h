@@ -11,6 +11,7 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#include <chrono>
 
 namespace EngineInput {
 
@@ -147,15 +148,15 @@ struct DualSenseProfile {
     DualSenseTriggerConfig leftTrigger;
     DualSenseTriggerConfig rightTrigger;
     int lightbarMode = 0; // 0=Static, 1=Rainbow, 2=Battery, 3=AudioReactive, 4=Breath, 5=WeatherSync
-    float lightbarColor[3] = { 0.0f, 0.47f, 1.0f }; // PlayStation Cyan/Blue
-    DualSensePlayerLed playerLed = DualSensePlayerLed::Player1;
+    float lightbarColor[3] = { 0.0f, 0.0f, 0.0f };
+    DualSensePlayerLed playerLed = DualSensePlayerLed::None;
     DualSenseMuteLed muteLed = DualSenseMuteLed::Off;
     bool touchpadAsMouse = false;
     float touchpadSensitivity = 1.2f;
     bool gyroAiming = false;
     float gyroYawSens = 1.0f;
     float gyroPitchSens = 1.0f;
-    bool audioToHaptics = true;
+    bool audioToHaptics = false;
     float audioToHapticsGain = 1.0f;
     float stickDeadzone = 0.08f;
     float triggerDeadzone = 0.05f;
@@ -202,6 +203,13 @@ public:
     DualSenseConnection GetConnectionType() const { return m_currentState.connection; }
     DualSenseConnection GetPhysicalConnectionType() const { return m_physicalConnection; }
     const std::string& GetDevicePath() const { return m_devicePath; }
+#if defined(_WIN32)
+    HANDLE DuplicateBluetoothSpeakerHandle(USHORT& reportLength);
+    std::unique_lock<std::mutex> LockHidOutput() { return std::unique_lock<std::mutex>(m_outputMutex); }
+    bool HasNativeOutput() const { return m_nativeOutput.load(); }
+#else
+    bool HasNativeOutput() const { return false; }
+#endif
     const std::wstring& GetProductString() const { return m_productString; }
     bool IsEdgeController() const { return m_isEdge; }
     bool IsDualShock4() const { return m_isDualShock4; }
@@ -302,7 +310,11 @@ public:
     float GetTouchpadSensitivity() const { return m_touchpadSensitivity; }
 
     // Audio to Haptics Engine
-    void SetAudioToHaptics(bool enable) { m_audioToHaptics = enable; }
+    void SetAudioToHaptics(bool enable) {
+        if (m_audioToHaptics == enable) return;
+        m_audioToHaptics = enable;
+        if (!enable) PlayRumble(0.f, 0.f, 0.f);
+    }
     bool IsAudioToHaptics() const { return m_audioToHaptics; }
     void SetAudioToHapticsGain(float gain) { m_audioToHapticsGain = gain; }
     float GetAudioToHapticsGain() const { return m_audioToHapticsGain; }
@@ -343,6 +355,14 @@ private:
     bool m_isDualShock4 = false;
     USHORT m_inputReportLength = 64;
     USHORT m_outputReportLength = 64;
+#if defined(_WIN32)
+    bool m_bluetoothSpeakerReady = false;
+    bool m_lightbarSetupPending = false;
+    std::chrono::steady_clock::time_point m_lightbarSetupAt{};
+    std::chrono::steady_clock::time_point m_retryOutputAt{};
+    std::atomic<bool> m_nativeOutput{false};
+    bool m_reportOutputFailure = true;
+#endif
 
     // Asynchronous I/O Thread
     std::atomic<bool> m_running{ false };
@@ -360,19 +380,19 @@ private:
     uint8_t m_rightRumble = 0;
     float m_rumbleTimer = 0.0f;
     uint8_t m_lightbarR = 0;
-    uint8_t m_lightbarG = 120;
-    uint8_t m_lightbarB = 255;
-    DualSensePlayerLed m_playerLed = DualSensePlayerLed::Player1;
+    uint8_t m_lightbarG = 0;
+    uint8_t m_lightbarB = 0;
+    DualSensePlayerLed m_playerLed = DualSensePlayerLed::None;
     DualSenseMuteLed m_muteLed = DualSenseMuteLed::Off;
 
     // Hardware Audio Controls
-    uint8_t m_speakerVolume = 0x7F;   // 100% max volume in Sony spec [0x00..0x7F]
+    uint8_t m_speakerVolume = 0x64;   // Maximum supported by the DualSense speaker
     uint8_t m_headphoneVolume = 0x7F; // 100% [0x00..0x7F]
     uint8_t m_audioRouting = 0x30;    // Route audio to internal speaker (unmute!)
 
     DualSenseTriggerConfig m_leftTriggerConfig;
     DualSenseTriggerConfig m_rightTriggerConfig;
-    bool m_outputDirty = true;
+    std::atomic<bool> m_outputDirty{true};
     float m_outputSendTimer = 0.0f;
 
     // Window Activation State & Cached Profile
@@ -381,9 +401,9 @@ private:
     DualSenseTriggerConfig m_savedLeftTrigger;
     DualSenseTriggerConfig m_savedRightTrigger;
     uint8_t m_savedLightR = 0;
-    uint8_t m_savedLightG = 120;
-    uint8_t m_savedLightB = 255;
-    DualSensePlayerLed m_savedPlayerLed = DualSensePlayerLed::Player1;
+    uint8_t m_savedLightG = 0;
+    uint8_t m_savedLightB = 0;
+    DualSensePlayerLed m_savedPlayerLed = DualSensePlayerLed::None;
 
     // Dynamic Trigger Vibration Pulses
     float m_leftTriggerPulseTimer = 0.0f;
@@ -416,7 +436,7 @@ private:
     bool m_prevTouchpadClick = false;
 
     // Audio to Haptics & Lightbar animations
-    bool m_audioToHaptics = true;
+    bool m_audioToHaptics = false;
     float m_audioToHapticsGain = 1.0f;
     bool m_audioToHapticsDualBand = true;   // Dual-band: Bass->left motor, Treble->right motor
     float m_bassHapticsGain = 1.2f;          // Extra gain for bass->left heavy motor

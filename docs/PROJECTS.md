@@ -4,8 +4,10 @@ Open `Projects/Test/Test.idkp` with `EditorBuild/Idontknow.exe`. Starting the ed
 
 ```powershell
 ./EditorBuild/Idontknow.exe --project "D:\MyEngine\Projects\Test\Test.idkp"
-./EditorBuild/Idontknow.exe --create-project "D:\MyEngine\Projects\NewGame\NewGame.idkp"
+./EditorBuild/Idontknow.exe --create-project "D:\MyEngine\Projects\NewGame"
 ```
+
+Choose a parent folder and enter a project name in **Create project**. The editor creates a new folder named after the project. For example, `NewGame` contains `NewGame.idkp` and the folders `Source`, `Build`, `Saved` and `Content`. An existing project can still be opened directly from its `.idkp` file.
 
 Project > Project Settings configures the name, first .level/.pak, main-menu HTML, splash HTML/image/video, splash duration, initial menu visibility, window dimensions and store platform. Paths are relative to the .idkp directory. An empty first-level setting uses the saved editor scene. Startup settings apply on the next launch. Save the project settings before closing.
 

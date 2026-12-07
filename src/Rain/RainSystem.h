@@ -59,6 +59,7 @@ private:
     RainDebugStats m_debugStats;
 
     std::vector<RainDrop> m_particles;
+    bool m_snowVolumeInitialized = false;
     std::vector<RainSplash> m_splashes;
 
     std::vector<RainVertex> m_streakVertices;

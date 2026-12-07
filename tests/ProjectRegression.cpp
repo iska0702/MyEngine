@@ -22,6 +22,16 @@ int main(){
         bool rejected=false;try{p.Resolve("../outside");}catch(...){rejected=true;}if(!rejected)return 2;
         rejected=false;p.width=-1;try{p.Save();}catch(...){rejected=true;}if(!rejected)return 3;
         rejected=false;try{Create(file);}catch(...){rejected=true;}if(!rejected)return 4;
+        const auto folder = root / ("New Game " + NewShaderAppId());
+        CreateInFolder(folder);
+        auto expected = folder / folder.filename();
+        expected += ".idkp";
+        if (current.file != expected || !fs::is_regular_file(expected)) return 15;
+        for (const auto* child : {"Source", "Build", "Saved", "Content"})
+            if (!fs::is_directory(folder / child)) return 16;
+        rejected = false;
+        try { CreateInFolder(folder); } catch (...) { rejected = true; }
+        if (!rejected || !fs::is_regular_file(expected)) return 17;
         std::cout<<"Project round-trip, unicode, path isolation, invalid settings and overwrite protection passed\n";
     }catch(const std::exception& e){std::cerr<<e.what();return 5;}
     fs::remove_all(root);return 0;

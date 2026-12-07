@@ -41,7 +41,7 @@ if ($Platform -ne 'STEAM') {
     }
 }
 $copies = @{
-    'ThirdParty/Microsoft/MsQuic-2.6.3-OpenSSL/build/native/bin/x64/msquic.dll' = 'ThirdParty/Microsoft/MsQuic'
+    'ThirdParty/Microsoft/MsQuic-2.6.4-OpenSSL/build/native/bin/x64/msquic.dll' = 'ThirdParty/Microsoft/MsQuic'
     'ThirdParty/Valve/steamworks_sdk_165/sdk/redistributable_bin/win64/steam_api64.dll' = 'ThirdParty/Steamworks'
     'ThirdParty/EpicGames/EOS-SDK-58105819-Release-v1.19.2.1/SDK/Bin/EOSSDK-Win64-Shipping.dll' = 'ThirdParty/EpicOnlineServices'
     'ThirdParty/Steamworks/lib/x64/*.dll' = 'ThirdParty/Steamworks'
@@ -50,13 +50,11 @@ $copies = @{
     'ThirdParty/Discord/discord_social_sdk/bin/release/*.kef' = 'ThirdParty/Discord'
     'ThirdParty/NVIDIA/streamline-sdk-v2.14.1/bin/x64/*.dll' = 'ThirdParty/NVIDIA/Streamline'
     'ThirdParty/Intel/XeSS_SDK_3.0.2/bin/*.dll' = 'ThirdParty/Intel'
-    'ThirdParty/Microsoft/DirectStorage/sdk-package/native/bin/x64/*.dll' = 'ThirdParty/Microsoft/DirectStorage'
+    'ThirdParty/Microsoft/DirectStorage/sdk-package-1.4.0/native/bin/x64/*.dll' = 'ThirdParty/Microsoft/DirectStorage'
     'ThirdParty/AMD/FidelityFX-SDK-v1.1.4/bin/amd_*.dll' = 'ThirdParty/AMD'
-    'ThirdParty/AMD/FidelityFX-SDK-v1.1.4/bin/dx*.dll' = 'ThirdParty/Microsoft/DirectX'
     'ThirdParty/AMD/FidelityFX-SDK-v1.1.4/bin/WinPixEventRuntime.dll' = 'ThirdParty/Microsoft/DirectX'
     'ThirdParty/AMD/FidelityFX-SDK-v1.1.4/PrebuiltSignedDLL/amd_*.dll' = 'ThirdParty/AMD'
-    'ThirdParty/AMD/FidelityFX-SDK-v1.1.4/PrebuiltSignedDLL/dx*.dll' = 'ThirdParty/Microsoft/DirectX'
-    'ThirdParty/Microsoft/WebView2-1.0.4314.35/build/native/x64/WebView2Loader.dll' = 'ThirdParty/Microsoft/WebView2'
+    'ThirdParty/Microsoft/WebView2-1.0.4370.26/build/native/x64/WebView2Loader.dll' = 'ThirdParty/Microsoft/WebView2'
     'ThirdParty/AMD/FidelityFX-SDK-v1.1.4/PrebuiltSignedDLL/WinPixEventRuntime.dll' = 'ThirdParty/Microsoft/DirectX'
 }
 # Remove legacy Epic naming and the inactive platform's generated runtime folder.
@@ -93,13 +91,19 @@ if (Test-Path -LiteralPath $streamlinePix) {
 }
 $vkDll = Join-Path $outputRoot 'ThirdParty/AMD/amd_fidelityfx_vk.dll'
 # The application explicitly loads the pinned Agility runtime.
-$agility=Join-Path $sourceRoot 'ThirdParty/Microsoft/AgilitySDK-1.620.1/build/native/bin/x64'
+$agility=Join-Path $sourceRoot 'ThirdParty/Microsoft/AgilitySDK-1.621.0/build/native/bin/x64'
 $agilityOutput=Join-Path $outputRoot 'ThirdParty/Microsoft/Agility'
 New-Item -ItemType Directory -Path $agilityOutput -Force | Out-Null
 foreach($name in @('D3D12Core.dll','d3d12SDKLayers.dll')) {
     $source=Join-Path $agility $name
     if(!(Test-Path -LiteralPath $source)){throw "Missing Agility SDK runtime: $source"}
     Copy-Item -LiteralPath $source -Destination $agilityOutput -Force
+}
+$dxc = Join-Path $sourceRoot 'ThirdParty/Microsoft/DXC-1.10.2611.19/build/native/bin/x64'
+$directX = Join-Path $outputRoot 'ThirdParty/Microsoft/DirectX'
+New-Item -ItemType Directory -Path $directX -Force | Out-Null
+foreach ($name in @('dxcompiler.dll', 'dxil.dll')) {
+    Copy-Item -LiteralPath (Join-Path $dxc $name) -Destination $directX -Force
 }
 if (Test-Path -LiteralPath $vkDll) { Remove-Item -LiteralPath $vkDll -Force }
 if (!$DependenciesOnly) {

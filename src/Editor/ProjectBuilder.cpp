@@ -7,6 +7,7 @@
 #include "Storage/ContentFile.h"
 #include "Storage/StreamingTexture.h"
 #include "Storage/ArchiveAuthentication.h"
+#include "Script/NativeScriptSystem.h"
 #include <windows.h>
 #include <bcrypt.h>
 #include <thread>
@@ -195,6 +196,11 @@ void ProjectBuilder::Run(fs::path projectFile,std::string platform){
             if(CopyHash(Child(runtime.root,name),destination,checkpoint)!=hash)throw std::runtime_error("Installed runtime file failed SHA-256 verification: "+name);
             {std::lock_guard<std::mutex> guard(state->mutex);state->snapshot.progress=.05f+.25f*float(++copied)/float(runtime.files.size());}
         }
+        phase("Compiling project C++ scripts", .30f);
+        if (EngineScript::Native::Compile(EngineScript::Native::SourceDirectory(project), project.Resolve("Saved/NativeScripts/Package"),
+                Child(stage, EngineScript::Native::RuntimeModule), checkpoint) &&
+            !EngineScript::Native::SupportsRuntime(stage/"Idontknow.exe"))
+            throw std::runtime_error("Installed game runtime does not support C++ scripts. Rebuild the runtime for " + project.platform);
         phase("Collecting project assets",.32f);std::vector<Asset> assets;std::vector<std::pair<std::string,fs::path>> images;
         const auto content=project.Resolve(project.content);for(auto& file:Files(content)){checkpoint();auto relative=Utf8(file.lexically_relative(content));std::replace(relative.begin(),relative.end(),'\\','/');assets.push_back({Path("Content/"+relative).u16string(),file,{}});
             auto ext=Utf8(file.extension());std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return char(std::tolower(c));});if(ext==".png"||ext==".jpg"||ext==".jpeg"||ext==".tga"||ext==".bmp")images.emplace_back(relative,file);}
@@ -220,7 +226,10 @@ void ProjectBuilder::Run(fs::path projectFile,std::string platform){
         if(fs::exists(output)){
             if(fs::is_regular_file(output/"Idontknow.exe")){Handle writable;writable.value=CreateFileW((output/"Idontknow.exe").c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);if(writable.value==INVALID_HANDLE_VALUE)throw std::runtime_error("Close the running project game before replacing its Build");}
             RejectLink(output);for(auto& file:fs::directory_iterator(output))if(file.path().filename()!="Contents"&&file.path().filename()!="ThirdParty"&&file.path().filename()!="Idontknow.exe")throw std::runtime_error("Build contains unrelated files; choose a clean generated Build directory");
-            const auto history=project.Resolve("Saved/BuildHistory");fs::create_directories(history);const auto previous=history/id;
+            const bool emptyOutput = fs::is_empty(output);
+            const auto history = emptyOutput ? stageParent : project.Resolve("Saved/BuildHistory");
+            fs::create_directories(history);
+            const auto previous = history / (emptyOutput ? id + "-empty" : id);
             if(auto error=RenameBuildDirectory(output,previous))throw std::runtime_error("Cannot move the previous Build ("+error.message()+"). Close the game and any program using the Build folder, then retry.");
             if(auto error=RenameBuildDirectory(stage,output)){
                 if(auto restoreError=RenameBuildDirectory(previous,output)){
@@ -229,7 +238,12 @@ void ProjectBuilder::Run(fs::path projectFile,std::string platform){
                 }
                 throw std::runtime_error("Cannot publish Build ("+error.message()+"). Previous Build restored. Close programs using the Build folder and retry.");
             }
-            log("Previous Build preserved: "+Utf8(previous));
+            if (emptyOutput) {
+                std::error_code cleanupError;
+                fs::remove(previous, cleanupError);
+            } else {
+                log("Previous Build preserved: "+Utf8(previous));
+            }
         }else if(auto error=RenameBuildDirectory(stage,output))throw std::runtime_error("Cannot publish Build ("+error.message()+"). Close programs using the Build folder and retry.");
         log("Build ready: "+Utf8(output/"Idontknow.exe"));{std::lock_guard<std::mutex> guard(state->mutex);state->snapshot.succeeded=true;state->snapshot.progress=1;state->snapshot.phase="Build completed";}
     }catch(const Cancelled&){log("Build cancelled; previous Build preserved");std::lock_guard<std::mutex> guard(state->mutex);state->snapshot.cancelled=true;state->snapshot.phase="Build cancelled";}

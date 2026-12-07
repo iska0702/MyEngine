@@ -7,12 +7,13 @@ $directory=Join-Path $root 'Diagnostics/Tools/StreamingCooker'
 New-Item -ItemType Directory -Path $directory -Force | Out-Null
 $source=Join-Path (Split-Path $PSScriptRoot -Parent) 'Content/CookStreamingTexture.cpp'
 $tool=Join-Path $directory 'CookStreamingTexture.exe'
-if(!(Test-Path $tool) -or (Get-Item $source).LastWriteTime -gt (Get-Item $tool).LastWriteTime){
+if(!(Test-Path $tool) -or (Get-Item $source).LastWriteTime -gt (Get-Item $tool).LastWriteTime -or
+   (Get-Item $PSCommandPath).LastWriteTime -gt (Get-Item $tool).LastWriteTime){
     $buildText=[IO.File]::ReadAllText((Join-Path $root 'build.bat'))
     $bootstrap=$buildText.Substring(0,$buildText.IndexOf(':: Determine Build Target'))
     $job=$bootstrap+@"
 cd /D "$directory"
-cl.exe /nologo /EHsc /O2 /MD /std:c++20 /DUNICODE /D_UNICODE /I"$root/src" /I"$root/ThirdParty/Libraries/EngineDependencies" /I"$root/ThirdParty/Microsoft/DirectStorage/sdk-package/native/include" "$source" /Fe"$tool" /link d3d12.lib dxgi.lib > compile.log 2>&1
+cl.exe /nologo /EHsc /O2 /MD /std:c++20 /DUNICODE /D_UNICODE /I"$root/src" /I"$root/ThirdParty/Libraries/EngineDependencies" /I"$root/ThirdParty/Microsoft/DirectStorage/sdk-package-1.4.0/native/include" "$source" /Fe"$tool" /link d3d12.lib dxgi.lib > compile.log 2>&1
 exit /b %errorlevel%
 "@
     $batch=Join-Path $directory 'compile.bat';[IO.File]::WriteAllText($batch,$job,[Text.Encoding]::ASCII)

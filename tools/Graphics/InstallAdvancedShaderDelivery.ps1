@@ -7,7 +7,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath((Join-Path (Split-Path $PSScriptRoot -Parent) '..'))
-$sdk=Join-Path $root 'ThirdParty/Microsoft/AgilitySDK-1.620.1/build/native/bin/x64'
+$sdk=Join-Path $root 'ThirdParty/Microsoft/AgilitySDK-1.621.0/build/native/bin/x64'
 $config=Join-Path $sdk 'd3dconfig.exe'
 $compiler=Join-Path $sdk 'D3D12StateObjectCompiler.exe'
 $state=Join-Path $root 'Diagnostics/asd-local-install.json'

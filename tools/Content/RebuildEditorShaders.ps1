@@ -4,8 +4,8 @@ $engine=[IO.Path]::GetFullPath((Join-Path (Split-Path $PSScriptRoot -Parent) '..
 $editor=Join-Path $engine 'EditorBuild'
 if(!(Test-Path -LiteralPath (Join-Path $editor 'Idontknow.exe'))){throw 'Build the editor first'}
 if(Get-Process Idontknow -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq (Join-Path $editor 'Idontknow.exe')}){throw 'Close the editor before updating its shader archives'}
-$dxc='D:\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe'
-if(!(Test-Path -LiteralPath $dxc)){$dxc=Join-Path $engine 'ThirdParty/AMD/FidelityFX-SDK-v1.1.4/sdk/tools/ffx_shader_compiler/libs/dxc/bin/x64/dxc.exe'}
+$dxc=Join-Path $engine 'ThirdParty/Microsoft/DXC-1.10.2611.19/build/native/bin/x64/dxc.exe'
+if(!(Test-Path -LiteralPath $dxc)){throw 'Run tools/Dependencies/FetchMicrosoftGraphicsSDKs.ps1 to install the pinned DXC version'}
 $stage=Join-Path $engine ('Diagnostics/ShaderBuilds/'+[Guid]::NewGuid().ToString('N'))
 $archive=Join-Path $engine ('Diagnostics/Archive/ShaderRebuilds/'+[Guid]::NewGuid().ToString('N'))
 $previousRuntime=$env:IDK_RUNTIME_ROOT
@@ -15,7 +15,7 @@ try{
     New-Item -ItemType Directory -Path $shaders -Force | Out-Null
     $count=0
     foreach($line in [IO.File]::ReadAllLines((Join-Path $engine 'build.bat'))){
-        if($line -match '^\s*%DXC_EXE%\s+-T\s+(\S+)(?:\s+-E\s+(\S+))?\s+-Fo\s+Contents\\shaders\\(\S+)\s+\.\.\\shaders\\(\S+)'){
+        if($line -match '^\s*"?%DXC_EXE%"?\s+-T\s+(\S+)(?:\s+-E\s+(\S+))?\s+-Fo\s+Contents\\shaders\\(\S+)\s+\.\.\\shaders\\(\S+)'){
             $profile=$matches[1];$entry=$matches[2];$output=$matches[3];$source=$matches[4]
             $compilerArgs=@('-T',$profile,'-Fo',(Join-Path $shaders $output),(Join-Path $engine ('shaders/'+$source)))
             if($entry){$compilerArgs+=@('-E',$entry)}

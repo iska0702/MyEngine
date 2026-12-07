@@ -6,7 +6,7 @@ Copy-Item -LiteralPath (Join-Path $root 'Projects/Test/Build/Contents/content10.
 Copy-Item -Path (Join-Path $root 'Projects/Test/Build/ThirdParty/Microsoft/DirectStorage/*') -Destination "$directory/ThirdParty/Microsoft/DirectStorage"
 $build=[IO.File]::ReadAllText((Join-Path $root 'build.bat'))
 $start=$build.IndexOf(':: Check if vcvarsall.bat exists');$end=$build.IndexOf(':: Determine Build Target');$bootstrap=$build.Substring($start,$end-$start)
-$sdk=Join-Path $root 'ThirdParty/Microsoft/DirectStorage/sdk-package/native'
+$sdk=Join-Path $root 'ThirdParty/Microsoft/DirectStorage/sdk-package-1.4.0/native'
 $batch=Join-Path $directory 'compile.bat'
 $commands=@"
 @echo off

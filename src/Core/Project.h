@@ -145,25 +145,47 @@ inline void Open(const fs::path& file){
     if(current.shaderAppId.empty()){current.shaderAppId=NewShaderAppId();current.Save();}
     active=true;
 }
+inline void RequireOutsideTemplate(const fs::path& root, const fs::path& templateContent) {
+    if (templateContent.empty()) return;
+    const auto relative = fs::weakly_canonical(root).lexically_relative(fs::weakly_canonical(templateContent));
+    if (!relative.empty() && *relative.begin() != "..")
+        throw std::runtime_error("Create projects outside the template Content folder");
+}
 inline void Create(const fs::path& file,const fs::path& templateContent={}){
     if(fs::exists(file))throw std::runtime_error("Project already exists");
     if(file.extension()!=L".idkp")throw std::runtime_error("Project file must use the .idkp extension");
     Project p;p.file=fs::absolute(file);p.name=Utf8(file.stem());p.Validate();
-    if(!templateContent.empty()){
-        auto relative=fs::weakly_canonical(p.Root()).lexically_relative(fs::weakly_canonical(templateContent));
-        if(!relative.empty()&&*relative.begin()!="..")throw std::runtime_error("Create projects outside the template Content folder");
-    }
+    RequireOutsideTemplate(p.Root(), templateContent);
     fs::create_directories(p.Root());
     fs::create_directories(p.Resolve(p.content));fs::create_directories(p.Root()/"Saved");
+    if (!fs::exists(p.Root() / "Scripts")) fs::create_directories(p.Resolve("Source"));
+    fs::create_directories(p.Resolve("Build"));
     if(!templateContent.empty()&&fs::exists(templateContent)){
         for(auto& entry:fs::recursive_directory_iterator(templateContent)){
             if(entry.is_symlink())continue;
-            auto destination=p.Resolve(p.content)/entry.path().lexically_relative(templateContent);
+            const auto relative = entry.path().lexically_relative(templateContent);
+            if (relative == "scripts/demo_game.lua") continue;
+            auto destination=p.Resolve(p.content)/relative;
             if(entry.is_directory())fs::create_directories(destination);
             else if(entry.is_regular_file()&&!fs::exists(destination)){fs::create_directories(destination.parent_path());fs::copy_file(entry.path(),destination);}
         }
     }
     if(!fs::exists(p.Resolve(p.mainMenu)))p.mainMenu.clear();
     p.shaderAppId=NewShaderAppId();p.Save();Open(file);
+}
+
+inline void CreateInFolder(const fs::path& folder, const fs::path& templateContent = {}) {
+    if (folder.empty()) throw std::runtime_error("A new project folder name is required");
+    auto root = fs::absolute(folder).lexically_normal();
+    if (root.filename().empty() && root != root.root_path()) root = root.parent_path();
+    const auto name = root.filename();
+    if (name.empty() || name == "." || name == "..")
+        throw std::runtime_error("A new project folder name is required");
+    RequireOutsideTemplate(root, templateContent);
+    if (!fs::create_directory(root))
+        throw std::runtime_error("The project folder already exists: " + Utf8(root));
+    auto descriptor = name;
+    descriptor += ".idkp";
+    Create(root / descriptor, templateContent);
 }
 }

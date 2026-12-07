@@ -141,6 +141,7 @@ static bool s_showVRDiagnostics = false;
 #include "Networking/MultiplayerManager.h"
 #include "Scene/SceneGraph.h"
 #include "Script/ScriptSystem.h"
+#include "Script/NativeScriptSystem.h"
 #include "AI/NavigationSystem.h"
 #include "VFX/ParticleSystem.h"
 #include "Terrain/TerrainSystem.h"
@@ -171,6 +172,9 @@ Application::Application(int width, int height, const std::wstring& title)
 }
 
 Application::~Application() {
+#if defined(_WIN32) && !defined(ENGINE_SERVER)
+    EngineScript::Native::Shutdown();
+#endif
 #if defined(_WIN32) && defined(ENGINE_EDITOR)
     EngineVR::Session::Get().Stop();
 #endif
@@ -509,6 +513,9 @@ void Application::LoadScene() {
 }
 
 void Application::ApplyScene(const std::string& sceneData) {
+#if defined(_WIN32) && !defined(ENGINE_SERVER)
+    EngineScript::Native::EndScene();
+#endif
     if(m_gameplay)m_gameplay->Clear();
     m_dynamicResolutionEnabled = false;
     m_targetFps = 60;
@@ -1013,8 +1020,11 @@ bool Application::Initialize() {
 
     LOG("App::Init Gameplay Script System (Lua 5.4)");
     EngineScript::ScriptSystem::Get().Initialize();
-#ifndef ENGINE_RELEASE
-    // Auto-load demo script if it exists
+#if defined(_WIN32) && !defined(ENGINE_SERVER)
+    EngineScript::Native::Initialize(*m_renderer, *m_window);
+#endif
+#if !defined(ENGINE_RELEASE) && !defined(_WIN32)
+    // Legacy demo for platforms without the native project module loader.
     {
         const std::string demoScript = EnginePlatform::PlatformUtils::ResolveContentPath("scripts/demo_game.lua");
         {
@@ -1250,6 +1260,9 @@ int Application::Run() {
 
             // Safe In-Game Runtime Map Loading (Executed before command list recording)
             if (EngineLevel::LevelSystem::Get().HasPendingLoad()) {
+#if defined(_WIN32) && !defined(ENGINE_SERVER)
+                EngineScript::Native::EndScene();
+#endif
                 if (EngineLevel::LevelSystem::Get().ProcessPendingLoad(m_renderer.get(), m_camera.get()) && m_gameplay)
                     m_gameplay->Clear();
             }
@@ -1289,6 +1302,9 @@ int Application::Run() {
             // Update DualSense & DualShock 4 Controllers
             auto& dualSense = EngineInput::DualSenseController::Get();
             dualSense.Update(dt);
+            static bool sphereTriggerFeedback = false;
+            static bool dualShockSphereSound = false;
+            static std::wstring dualShockAudioEndpoint;
 
             auto& dualShock = EngineInput::DualShockController::Get();
             dualShock.Update(dt);
@@ -1302,7 +1318,13 @@ int Application::Run() {
             if (s_audioHotplugTimer >= 1.0f) {
                 s_audioHotplugTimer = 0.0f;
                 auto& audioSys = EngineAudio::DualSenseAudioSystem::Get();
-                if (dualSense.IsConnected()) {
+                const bool wirelessDualSense = dualSense.IsConnected() &&
+                    dualSense.GetPhysicalConnectionType() == EngineInput::DualSenseConnection::Bluetooth;
+                if (audioSys.IsBluetoothSpeakerSelected() &&
+                    (!wirelessDualSense || !audioSys.IsBluetoothAudioEnabled() || !audioSys.IsDeviceOpen())) {
+                    audioSys.SelectDefaultDevice();
+                }
+                if (dualSense.IsConnected() && !audioSys.IsBluetoothSpeakerSelected()) {
                     audioSys.RefreshAudioDevices();
                     const auto& devs = audioSys.GetAudioDevices();
                     int dsIndex = -1;
@@ -1740,17 +1762,31 @@ int Application::Run() {
                 static bool prevG = false;
                 if (currentG && !prevG && shootCooldown <= 0.0f) {
                     shootCooldown = 0.2f;
-                    EnginePhysics::PhysicsSystem::Get().ShootProjectile(m_renderer.get(), m_camera->GetPosition(), m_camera->GetForwardVector());
-                    // Tactile recoil rumble kick
-                    if (dualSense.IsConnected()) {
-                        dualSense.PlayRumble(0.75f, 0.4f, 0.12f);
-                        dualSense.PlayTriggerVibration(false, true, 255, 45, 0.18f);
-                    } else if (dualShock.IsConnected()) {
-                        dualShock.PlayRumble(0.75f, 0.4f, 0.12f);
-                    }
-                    // Play gunshot sound directly through DualSense speaker
-                    if (EngineAudio::DualSenseAudioSystem::Get().IsGameplaySoundsEnabled()) {
-                        EngineAudio::DualSenseAudioSystem::Get().PlayShootSound(1.0f);
+                    const auto projectile = EnginePhysics::PhysicsSystem::Get().ShootProjectile(
+                        m_renderer.get(), m_camera->GetPosition(), m_camera->GetForwardVector());
+#if defined(_WIN32) && !defined(ENGINE_SERVER)
+                    if (projectile) EngineScript::Native::QueueEvent("player_shoot",
+                        projectile == EnginePhysics::ShapeType::Sphere ? "sphere" : "projectile");
+#endif
+                    if (projectile == EnginePhysics::ShapeType::Sphere && dualSense.IsConnected() && !dualSense.IsDualShock4()) {
+                        if (sphereTriggerFeedback && dualSense.HasNativeOutput())
+                            dualSense.PlayTriggerVibration(false, true, 5, 45, 0.18f);
+                        auto& speaker = EngineAudio::DualSenseAudioSystem::Get();
+                        if (speaker.IsGameplaySoundsEnabled() && speaker.IsDualSenseDevice() && speaker.IsDeviceOpen())
+                            speaker.PlayShootSound(1.0f);
+                    } else if (projectile && dualShock.IsConnected()) {
+                        if (!dualSense.IsConnected()) dualShock.PlayRumble(0.75f, 0.4f, 0.12f);
+                        if (projectile == EnginePhysics::ShapeType::Sphere && dualShockSphereSound) {
+                            if (dualShock.GetConnectionType() == EngineInput::DualShockConnection::Bluetooth) {
+                                dualShock.PlayBluetoothSphereSound();
+                            } else if (dualShock.GetConnectionType() == EngineInput::DualShockConnection::USB) {
+                                auto& speaker = EngineAudio::DualSenseAudioSystem::Get();
+                                if (speaker.SelectPlaybackEndpoint(dualShockAudioEndpoint)) {
+                                    speaker.SetChannelRouting(EngineAudio::DualSenseChannelRouting::SpeakerOnly);
+                                    speaker.PlayShootSound(1.0f);
+                                }
+                            }
+                        }
                     }
                 }
                 prevG = currentG;
@@ -1855,25 +1891,17 @@ int Application::Run() {
                     m_camera->AddPitch(padRY * pitchSign * s_stickLookSens * dt);
                 }
 
-                // DualSense Gyroscope Motion Aiming (Active when gyro aiming enabled or when aiming with L2 trigger)
-                static bool s_prevAiming = false;
-                bool isAiming = (dualSense.GetLeftTrigger() > 0.25f) || (dualShock.GetLeftTrigger() > 0.25f);
-                if (isAiming && !s_prevAiming) {
-                    if (dualSense.IsConnected()) {
-                        dualSense.PlayTriggerVibration(true, false, 200, 38, 0.08f);
-                    }
-                }
-                s_prevAiming = isAiming;
-
-                if (dualSense.IsConnected() && (dualSense.IsGyroAimingEnabled() || isAiming)) {
+                const bool dualShockAiming = dualShock.GetLeftTrigger() > 0.25f;
+                if (dualSense.IsConnected() && dualSense.IsGyroAimingEnabled()) {
                     const auto& motion = dualSense.GetMotion();
                     if (std::abs(motion.gyroYaw) > 0.05f || std::abs(motion.gyroPitch) > 0.05f) {
                         float gyroFactor = 0.015f * dt;
                         float pitchSign = s_invertLookY ? -1.0f : 1.0f;
-                        m_camera->AddYaw(motion.gyroYaw * gyroFactor * dualSense.GetGyroYawSensitivity());
+                        // DualSense sensor yaw has the opposite sign to camera yaw.
+                        m_camera->AddYaw(-motion.gyroYaw * gyroFactor * dualSense.GetGyroYawSensitivity());
                         m_camera->AddPitch(motion.gyroPitch * pitchSign * gyroFactor * dualSense.GetGyroPitchSensitivity());
                     }
-                } else if (dualShock.IsConnected() && (dualShock.IsGyroAimingEnabled() || isAiming)) {
+                } else if (dualShock.IsConnected() && (dualShock.IsGyroAimingEnabled() || dualShockAiming)) {
                     const auto& motion = dualShock.GetMotion();
                     if (std::abs(motion.gyroYaw) > 0.05f || std::abs(motion.gyroPitch) > 0.05f) {
                         float gyroFactor = 0.015f * dt;
@@ -1959,6 +1987,13 @@ int Application::Run() {
             // Update Multiplayer Networking & Client Prediction
             EngineNetwork::MultiplayerManager::Get().Update(dt, m_renderer.get(), m_camera.get(), m_window.get());
 
+#if defined(_WIN32) && !defined(ENGINE_SERVER)
+            {
+                EngineDebug::ScopedTimer profile(EngineDebug::Subsystem::Script);
+                EngineScript::Native::Update(dt, !editorTimePaused,
+                    EnginePhysics::PhysicsSystem::Get().IsPaused());
+            }
+#endif
             auto syncOwned=[&](auto& models){for(auto& model:models)if(model.physicsBodyType==2||model.gameplay.door)EngineScene::SceneGraph::Get().SyncNodeFromModel(m_renderer.get(),model.modelId);};
             syncOwned(m_renderer->GetModels());syncOwned(m_renderer->GetDynamicModels());
             // Update Scene Graph Hierarchy & Sync Lights/Meshes to Renderer
@@ -2103,6 +2138,9 @@ int Application::Run() {
                 static bool s_showSpawner=false, s_showEnvironment=false, s_showGraphics=false, s_showSequencer=false, s_showPhysicsTools=false;
                 if (m_benchmarkAntialiasing >= 0) s_showGraphics=true;
                 static bool showRainWindow=false, showDualSenseWindow=false, showProjectSettings=false;
+#if defined(_WIN32) && defined(ENGINE_EDITOR)
+                static bool showNativeScripts = false;
+#endif
 #if defined(ENGINE_EDITOR)
                 static bool showHUD = false, previewHUD = true;
                 static auto hudDraft = EngineProject::current.hud;
@@ -2207,7 +2245,10 @@ int Application::Run() {
                             if(ImGui::MenuItem("Particle / VFX Studio", nullptr, EngineVFX::ParticleSystem::Get().IsUIOpen())) EngineVFX::ParticleSystem::Get().ToggleUI();
                             if(ImGui::MenuItem("Terrain & Foliage Studio", nullptr, EngineTerrain::TerrainSystem::Get().IsUIOpen())) EngineTerrain::TerrainSystem::Get().ToggleUI();
                             if(ImGui::MenuItem("3D Spatial Audio Studio", nullptr, EngineAudio::AudioSystem::Get().IsUIOpen())) EngineAudio::AudioSystem::Get().ToggleUI();
-                            if(ImGui::MenuItem("Lua 5.4 Scripting Studio", nullptr, EngineScript::ScriptSystem::Get().IsUIOpen())) EngineScript::ScriptSystem::Get().ToggleUI();
+#if defined(_WIN32) && defined(ENGINE_EDITOR)
+                            ImGui::MenuItem("C++ Script Studio", nullptr, &showNativeScripts);
+#endif
+                            if(ImGui::MenuItem("Lua Scripting Studio (legacy)", nullptr, EngineScript::ScriptSystem::Get().IsUIOpen())) EngineScript::ScriptSystem::Get().ToggleUI();
                             ImGui::EndMenu();
                         }
                         if(ImGui::BeginMenu("Debug")) {
@@ -3105,6 +3146,9 @@ int Application::Run() {
                                 ImGui::TextWrapped("Play: V near a car to enter/exit. W/S accelerate, brake and reverse; A/D steer; Space handbrake. TAB exits driving and preserves the pose. Chassis mass is in Physics.");
                             }
                             if(EngineUI::DrawGameplayInspector(model.gameplay))sceneDirty=true;
+#if defined(_WIN32) && defined(ENGINE_EDITOR)
+                            if (EngineScript::Native::DrawInspector(model.gameplay.nativeScripts)) sceneDirty = true;
+#endif
 #if defined(_WIN32)
                             if (ImGui::CollapsingHeader("Hierarchical LOD")) {
                                 char group[128]{};
@@ -3512,6 +3556,9 @@ int Application::Run() {
                     //  Lua Script System Editor Window
                     // -------------------------------------------------------
                     EngineScript::ScriptSystem::Get().DrawUI();
+#if defined(_WIN32) && defined(ENGINE_EDITOR)
+                    EngineScript::Native::DrawStudio(showNativeScripts);
+#endif
 
                     // -------------------------------------------------------
                     //  Navigation & AI Studio Window
@@ -4604,10 +4651,10 @@ int Application::Run() {
                     // ==========================================
                     } // Weather
                     if(showDualSenseWindow) {
-                    static bool s_weatherHaptics = true;
+                    static bool s_weatherHaptics = false;
                     static float s_leftRumbleSlider = 0.0f;
                     static float s_rightRumbleSlider = 0.0f;
-                    static float s_customLightColor[3] = { 0.0f, 0.47f, 1.0f };
+                    static float s_customLightColor[3] = { 0.f, 0.f, 0.f };
                     static char s_profileSaveName[64] = "MyCustomProfile";
                     static int s_selectedSavedProfileIdx = 0;
 
@@ -4620,34 +4667,19 @@ int Application::Run() {
                             dualSense.SetLightbarColor(col.x, col.y, col.z);
                         }
 
-                        // Ambient Weather / Rain Haptic feedback
-                        static bool s_prevRainVibrating = false;
-                        if (s_weatherHaptics) {
-                            auto& rainSys = EngineRain::RainSystem::Get();
-                            auto& rSettings = rainSys.GetSettings();
-                            auto& rStats = rainSys.GetDebugStats();
-                            if (rSettings.enabled && rSettings.weather != EngineRain::WeatherPreset::Snow && rSettings.intensity > 0.05f) {
-                                s_prevRainVibrating = true;
-                                if (rStats.isLightningActive) {
-                                    dualSense.PlayRumble(0.7f, 0.4f, 0.2f);
-                                } else {
-                                    // Gentle raindrop vibration feel on right high-frequency motor
-                                    float rainRumble = (std::min)(0.08f, rSettings.intensity * 0.015f);
-                                    dualSense.SetRumble(0.0f, rainRumble);
-                                }
-                            } else if (s_prevRainVibrating) {
-                                s_prevRainVibrating = false;
-                                dualSense.SetRumble(0.0f, 0.0f);
-                            }
-                        } else if (s_prevRainVibrating) {
-                            s_prevRainVibrating = false;
-                            dualSense.SetRumble(0.0f, 0.0f);
-                        }
+                        static bool previousLightning = false;
+                        const auto& weather = EngineRain::RainSystem::Get().GetDebugStats();
+                        if (s_weatherHaptics && weather.isLightningActive && !previousLightning)
+                            dualSense.PlayRumble(.7f, .4f, .2f);
+                        previousLightning = weather.isLightningActive;
                     }
 
                     if (ImGui::Begin("DualSense Control Center (PS5)", &showDualSenseWindow, ImGuiWindowFlags_AlwaysAutoResize)) {
                         bool connected = dualSense.IsConnected();
                         auto connType = dualSense.GetConnectionType();
+                        if (connected && connType != EngineInput::DualSenseConnection::XInput && !dualSense.HasNativeOutput()) {
+                            ImGui::TextDisabled("Controller input is active. Windows did not grant HID write access.");
+                        }
 
                         // Header Status Indicator
                         if (connected) {
@@ -4906,8 +4938,8 @@ int Application::Run() {
                                     "Custom Direct Parameters"
                                 };
 
-                                static int leftModeIdx = 1; // Default Left Trigger: Continuous Resistance (Realistic Aim)
-                                static int rightModeIdx = 3; // Default Right Trigger: Galloping Weapon Recoil
+                                static int leftModeIdx = 0;
+                                static int rightModeIdx = 0;
                                 static int leftStartPos = 35, leftEndPos = 220, leftForce = 140, leftFreq = 120;
                                 static int rightStartPos = 30, rightEndPos = 200, rightForce = 220, rightFreq = 160;
                                 static bool s_triggersInitialized = false;
@@ -5100,7 +5132,7 @@ int Application::Run() {
                                 ImGui::SliderInt("Pull End Position", &s_vibEndPos, 0, 255, "%d / 255");
                                 if (s_vibEndPos < s_vibStartPos) s_vibEndPos = s_vibStartPos;
 
-                                auto ApplyVibrationToTarget = [&](bool continuous) {
+                                auto ApplyVibrationToTarget = [&]() {
                                     uint8_t amp = (uint8_t)s_vibAmp;
                                     uint8_t freq = (uint8_t)s_vibFreq;
                                     uint8_t start = (uint8_t)s_vibStartPos;
@@ -5126,7 +5158,7 @@ int Application::Run() {
 
                                 if (ImGui::Checkbox(" Enable Live Continuous Trigger Vibration (Feel in hands now)", &s_vibContinuous)) {
                                     if (s_vibContinuous) {
-                                        ApplyVibrationToTarget(true);
+                                        ApplyVibrationToTarget();
                                     } else {
                                         dualSense.StopTriggerVibration(s_vibTarget == 0 || s_vibTarget == 2, s_vibTarget == 1 || s_vibTarget == 2);
                                         if (s_vibTarget == 0 || s_vibTarget == 2) leftModeIdx = 0;
@@ -5134,7 +5166,7 @@ int Application::Run() {
                                     }
                                 }
                                 if (s_vibContinuous) {
-                                    ApplyVibrationToTarget(true);
+                                    ApplyVibrationToTarget();
                                 }
 
                                 ImGui::Spacing();
@@ -5162,39 +5194,39 @@ int Application::Run() {
                                 ImGui::TextColored(ImVec4(0.4f, 0.85f, 1.0f, 1.0f), "Tactile Vibration Feel Presets:");
                                 if (ImGui::Button(" Assault Rifle (42 Hz)")) {
                                     s_vibAmp = 8; s_vibFreq = 42; s_vibStartPos = 25; s_vibEndPos = 255;
-                                    ApplyVibrationToTarget(s_vibContinuous);
+                                    if (s_vibContinuous) ApplyVibrationToTarget();
                                     dualSense.PlayTriggerVibration(s_vibTarget == 0 || s_vibTarget == 2, s_vibTarget == 1 || s_vibTarget == 2, (uint8_t)s_vibAmp, (uint8_t)s_vibFreq, 0.4f);
                                     EngineAudio::DualSenseAudioSystem::Get().PlayShootSound(1.0f);
                                 }
                                 ImGui::SameLine();
                                 if (ImGui::Button(" Electric Shock (180 Hz)")) {
                                     s_vibAmp = 7; s_vibFreq = 180; s_vibStartPos = 0; s_vibEndPos = 255;
-                                    ApplyVibrationToTarget(s_vibContinuous);
+                                    if (s_vibContinuous) ApplyVibrationToTarget();
                                     dualSense.PlayTriggerVibration(s_vibTarget == 0 || s_vibTarget == 2, s_vibTarget == 1 || s_vibTarget == 2, (uint8_t)s_vibAmp, (uint8_t)s_vibFreq, 0.4f);
                                     EngineAudio::DualSenseAudioSystem::Get().PlayChimeSound(800.0f, 0.15f, 0.8f);
                                 }
                                 ImGui::SameLine();
                                 if (ImGui::Button(" Engine RPM Hum (75 Hz)")) {
                                     s_vibAmp = 5; s_vibFreq = 75; s_vibStartPos = 15; s_vibEndPos = 255;
-                                    ApplyVibrationToTarget(s_vibContinuous);
+                                    if (s_vibContinuous) ApplyVibrationToTarget();
                                     dualSense.PlayTriggerVibration(s_vibTarget == 0 || s_vibTarget == 2, s_vibTarget == 1 || s_vibTarget == 2, (uint8_t)s_vibAmp, (uint8_t)s_vibFreq, 0.5f);
                                 }
                                 ImGui::SameLine();
                                 if (ImGui::Button(" Helicopter Beat (16 Hz)")) {
                                     s_vibAmp = 8; s_vibFreq = 16; s_vibStartPos = 0; s_vibEndPos = 255;
-                                    ApplyVibrationToTarget(s_vibContinuous);
+                                    if (s_vibContinuous) ApplyVibrationToTarget();
                                     dualSense.PlayTriggerVibration(s_vibTarget == 0 || s_vibTarget == 2, s_vibTarget == 1 || s_vibTarget == 2, (uint8_t)s_vibAmp, (uint8_t)s_vibFreq, 0.6f);
                                 }
                                 ImGui::SameLine();
                                 if (ImGui::Button(" Jackhammer (28 Hz)")) {
                                     s_vibAmp = 8; s_vibFreq = 28; s_vibStartPos = 10; s_vibEndPos = 255;
-                                    ApplyVibrationToTarget(s_vibContinuous);
+                                    if (s_vibContinuous) ApplyVibrationToTarget();
                                     dualSense.PlayTriggerVibration(s_vibTarget == 0 || s_vibTarget == 2, s_vibTarget == 1 || s_vibTarget == 2, (uint8_t)s_vibAmp, (uint8_t)s_vibFreq, 0.5f);
                                 }
                                 ImGui::SameLine();
                                 if (ImGui::Button(" Insect Stinger (220 Hz)")) {
                                     s_vibAmp = 4; s_vibFreq = 220; s_vibStartPos = 30; s_vibEndPos = 255;
-                                    ApplyVibrationToTarget(s_vibContinuous);
+                                    if (s_vibContinuous) ApplyVibrationToTarget();
                                     dualSense.PlayTriggerVibration(s_vibTarget == 0 || s_vibTarget == 2, s_vibTarget == 1 || s_vibTarget == 2, (uint8_t)s_vibAmp, (uint8_t)s_vibFreq, 0.4f);
                                 }
 
@@ -5217,6 +5249,8 @@ int Application::Run() {
                                 int currentLightMode = dualSense.GetLightbarMode();
                                 if (ImGui::Combo("Lightbar Mode", &currentLightMode, lbModes, IM_ARRAYSIZE(lbModes))) {
                                     dualSense.SetLightbarMode(currentLightMode);
+                                    if (currentLightMode == 0)
+                                        dualSense.SetLightbarColor(s_customLightColor[0], s_customLightColor[1], s_customLightColor[2]);
                                 }
 
                                 if (currentLightMode == 0) {
@@ -5317,10 +5351,10 @@ int Application::Run() {
                             if (ImGui::BeginTabItem("Haptics & Audio-to-Haptics")) {
                                 ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "Dual Rumble Motors Test:");
                                 if (ImGui::SliderFloat("Left Motor (Heavy / Low Freq)", &s_leftRumbleSlider, 0.0f, 1.0f, "%.2f")) {
-                                    dualSense.SetRumble(s_leftRumbleSlider, s_rightRumbleSlider);
+                                    dualSense.PlayRumble(s_leftRumbleSlider, s_rightRumbleSlider, .2f);
                                 }
                                 if (ImGui::SliderFloat("Right Motor (Fine / High Freq)", &s_rightRumbleSlider, 0.0f, 1.0f, "%.2f")) {
-                                    dualSense.SetRumble(s_leftRumbleSlider, s_rightRumbleSlider);
+                                    dualSense.PlayRumble(s_leftRumbleSlider, s_rightRumbleSlider, .2f);
                                 }
 
                                 if (ImGui::Button("Test 0.5s Pulse", ImVec2(140, 26))) {
@@ -5332,7 +5366,9 @@ int Application::Run() {
                                 if (ImGui::Button("Stop Rumble", ImVec2(120, 26))) {
                                     s_leftRumbleSlider = 0.0f;
                                     s_rightRumbleSlider = 0.0f;
-                                    dualSense.SetRumble(0.0f, 0.0f);
+                                    s_weatherHaptics = false;
+                                    dualSense.SetAudioToHaptics(false);
+                                    dualSense.PlayRumble(0.f, 0.f, 0.f);
                                 }
 
                                 ImGui::Spacing();
@@ -5374,12 +5410,41 @@ int Application::Run() {
                                 ImGui::TextDisabled("Slide your finger across the DualSense touchpad to steer mouse. Click touchpad to left-click.");
 
                                 ImGui::Spacing();
+                                ImGui::SeparatorText("Physics Sphere Feedback");
+                                auto& sphereSpeaker = EngineAudio::DualSenseAudioSystem::Get();
+                                bool sphereSound = sphereSpeaker.IsGameplaySoundsEnabled();
+                                if (ImGui::Checkbox("Physics sphere sound", &sphereSound)) {
+                                    sphereSpeaker.SetGameplaySoundsEnabled(sphereSound);
+                                    if (sphereSound) sphereSpeaker.SelectControllerSpeaker();
+                                }
+                                if (ImGui::Checkbox("Physics sphere R2 feedback", &sphereTriggerFeedback) && !sphereTriggerFeedback)
+                                    dualSense.StopTriggerVibration(false, true);
+                                ImGui::Checkbox("DualShock 4 physics sphere sound", &dualShockSphereSound);
+                                if (dualShockSphereSound &&
+                                    dualShock.GetConnectionType() == EngineInput::DualShockConnection::Bluetooth) {
+                                    ImGui::TextDisabled("Output: built-in speaker over Bluetooth");
+                                } else if (dualShockSphereSound) {
+                                    const auto& outputs = sphereSpeaker.GetAudioDevices();
+                                    const auto chosen = std::find_if(outputs.begin(), outputs.end(),
+                                        [&](const auto& device) { return device.id == dualShockAudioEndpoint; });
+                                    const char* label = chosen == outputs.end() ? "Select the controller audio endpoint" : chosen->name.c_str();
+                                    if (ImGui::BeginCombo("DualShock 4 audio endpoint", label)) {
+                                        for (size_t i = 0; i < outputs.size(); ++i) {
+                                            ImGui::PushID(static_cast<int>(i));
+                                            if (ImGui::Selectable(outputs[i].name.c_str(), outputs[i].id == dualShockAudioEndpoint))
+                                                dualShockAudioEndpoint = outputs[i].id;
+                                            ImGui::PopID();
+                                        }
+                                        ImGui::EndCombo();
+                                    }
+                                    if (ImGui::Button("Refresh audio endpoints")) sphereSpeaker.RefreshAudioDevices();
+                                }
+
                                 ImGui::SeparatorText("Gyro Motion Aiming (DualSense 6-Axis IMU)");
                                 bool gyroAim = dualSense.IsGyroAimingEnabled();
-                                if (ImGui::Checkbox("Enable Always-On Gyro Aiming", &gyroAim)) {
+                                if (ImGui::Checkbox("Enable Gyro Aiming", &gyroAim)) {
                                     dualSense.SetGyroAimingEnabled(gyroAim);
                                 }
-                                ImGui::TextDisabled("(Note: Gyro Aiming also activates automatically when pulling L2 trigger to aim)");
 
                                 float gyroYaw = dualSense.GetGyroYawSensitivity();
                                 float gyroPitch = dualSense.GetGyroPitchSensitivity();
@@ -5427,8 +5492,14 @@ int Application::Run() {
                                 if (ImGui::Checkbox("Enable Bluetooth Audio Mode", &btEnabled)) {
                                     audioSys.SetBluetoothAudioEnabled(btEnabled);
                                 }
-                                ImGui::SameLine();
-                                ImGui::TextDisabled("(Auto-routes sound to BT headset/speakers when controller is Bluetooth)");
+                                if (ImGui::Button("Use DualSense built-in speaker")) {
+                                    if (!audioSys.SelectControllerSpeaker())
+                                        ImGui::OpenPopup("DualSense speaker unavailable");
+                                }
+                                if (ImGui::BeginPopup("DualSense speaker unavailable")) {
+                                    ImGui::TextUnformatted("Could not open the controller speaker over USB or Bluetooth HID.");
+                                    ImGui::EndPopup();
+                                }
 
                                 ImGui::Spacing();
                                 ImGui::SeparatorText("Audio Output Device");
@@ -5444,7 +5515,8 @@ int Application::Run() {
                                     devDisplayNames.push_back(devices[i].name + tag);
                                 }
 
-                                const char* currentLabel = (currentDevIdx >= 0 && currentDevIdx < (int)devDisplayNames.size())
+                                const char* currentLabel = audioSys.IsBluetoothSpeakerSelected()
+                                    ? "DualSense built-in speaker [Bluetooth HID]" : (currentDevIdx >= 0 && currentDevIdx < (int)devDisplayNames.size())
                                     ? devDisplayNames[currentDevIdx].c_str() : "Select Audio Output Device...";
                                 if (ImGui::BeginCombo("Audio Device", currentLabel)) {
                                     for (int i = 0; i < (int)devDisplayNames.size(); ++i) {
@@ -5468,7 +5540,10 @@ int Application::Run() {
                                 // ---- Device Status Banner ----
                                 ImGui::Spacing();
                                 if (audioSys.IsDeviceOpen()) {
-                                    if (audioSys.IsDualSenseDevice()) {
+                                    if (audioSys.IsBluetoothSpeakerSelected()) {
+                                        ImGui::TextColored(ImVec4(0.3f, 0.8f, 1.0f, 1.0f),
+                                            "Status: DualSense built-in speaker (Bluetooth HID)");
+                                    } else if (audioSys.IsDualSenseDevice()) {
                                         ImGui::TextColored(ImVec4(0.2f, 1.0f, 0.4f, 1.0f),
                                             "Status: DualSense USB Audio Active (%d Hz, %d-ch) [Physical USB Audio]",
                                             audioSys.GetDeviceSampleRate(), audioSys.GetDeviceChannels());
@@ -5592,10 +5667,11 @@ int Application::Run() {
                                 const char* routeNames[] = {
                                     "Auto Routing (Speaker + Headset + Tactile Haptics)",
                                     "Hardware Speaker & Headphone Channels (Ch 1 & 2)",
+                                    "Internal Speaker Mix (Mono)",
                                     "Broadcast to All 4 Channels (Audio + Tactile Haptics in Sync)"
                                 };
                                 int currentRoute = static_cast<int>(audioSys.GetChannelRouting());
-                                if (currentRoute > 2) currentRoute = 0;
+                                if (currentRoute >= IM_ARRAYSIZE(routeNames)) currentRoute = 0;
                                 if (ImGui::Combo("Speaker Routing", &currentRoute, routeNames, IM_ARRAYSIZE(routeNames))) {
                                     audioSys.SetChannelRouting(static_cast<EngineAudio::DualSenseChannelRouting>(currentRoute));
                                 }
@@ -5618,13 +5694,9 @@ int Application::Run() {
                                     audioSys.SetMasterVolume(masterVol);
                                 }
 
-                                bool gameplaySounds = audioSys.IsGameplaySoundsEnabled();
-                                if (ImGui::Checkbox("Enable DualSense Gameplay Sound Effects", &gameplaySounds)) {
-                                    audioSys.SetGameplaySoundsEnabled(gameplaySounds);
-                                }
-                                ImGui::TextDisabled("(Plays gunshots on R2, clicks on reload, rumble/impacts on controller)");
-
                                 // ---- Soundboard ----
+                                static bool speakerTestMuted = false;
+                                static bool speakerTestUnavailable = false;
                                 ImGui::Spacing();
                                 ImGui::SeparatorText("Interactive Soundboard & Speaker Verification");
 
@@ -5639,13 +5711,16 @@ int Application::Run() {
                                 }
 
                                 if (ImGui::Button("PLAY SPEAKER TEST MELODY (Fanfare Chimes)", ImVec2(320, 34))) {
-                                    audioSys.PlayMelodyDemo();
-                                    dualSense.PlayRumble(0.4f, 0.2f, 0.3f);
+                                    speakerTestUnavailable = !audioSys.SelectControllerSpeaker();
+                                    speakerTestMuted = !speakerTestUnavailable && audioSys.IsEndpointMuted();
+                                    if (!speakerTestUnavailable && !speakerTestMuted) audioSys.PlayMelodyDemo();
                                 }
                                 ImGui::SameLine();
                                 if (ImGui::Button("Stop Sound", ImVec2(160, 34))) {
                                     audioSys.StopAllSounds();
                                 }
+                                if (speakerTestUnavailable) ImGui::TextDisabled("The built-in speaker could not be opened.");
+                                if (speakerTestMuted) ImGui::TextDisabled("Windows has muted the DualSense audio endpoint or set its volume to zero.");
 
                                 ImGui::Spacing();
                                 if (ImGui::Button("Shoot Projectile (Gunshot)", ImVec2(240, 30))) {

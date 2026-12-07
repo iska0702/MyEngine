@@ -22,7 +22,9 @@ struct GameplaySettings {
     std::vector<GameplayAction> actions;
     std::string dialogue, requiredQuestFlag;
     std::vector<DialogueChoice> choices;
+    std::vector<std::string> nativeScripts;
 };
+inline constexpr size_t MaxNativeScripts = 16;
 inline void WriteGameplay(std::ostream& out,const GameplaySettings& s){
     out<<"GAMEPLAY "<<s.trigger<<' '<<s.door<<' '<<s.button<<' '<<s.pickup<<' '<<s.audio<<' '
        <<s.radius<<' '<<s.doorAngle<<' '<<s.doorSpeed<<' '<<s.volume<<' '<<s.cooldown<<' '
@@ -39,6 +41,10 @@ inline void WriteGameplay(std::ostream& out,const GameplaySettings& s){
         for (const auto& choice : s.choices)
             out << ' ' << std::quoted(choice.label) << ' ' << std::quoted(choice.next) << ' ' << std::quoted(choice.questFlag);
     }
+    if (!s.nativeScripts.empty()) {
+        out << " CPP_SCRIPTS " << s.nativeScripts.size();
+        for (const auto& script : s.nativeScripts) out << ' ' << std::quoted(script);
+    }
     out << '\n';
 }
 inline bool ReadGameplay(std::istream& in,GameplaySettings& settings){
@@ -46,9 +52,21 @@ inline bool ReadGameplay(std::istream& in,GameplaySettings& settings){
     if(!(in>>s.trigger>>s.door>>s.button>>s.pickup>>s.audio>>s.radius>>s.doorAngle>>s.doorSpeed>>s.volume>>s.cooldown>>s.once>>std::quoted(s.target)>>std::quoted(s.sound)))return false;
     if(!std::isfinite(s.radius)||!std::isfinite(s.doorAngle)||!std::isfinite(s.doorSpeed)||!std::isfinite(s.volume)||!std::isfinite(s.cooldown))return false;
     std::string extension;
-    bool readActions = false, readDialogue = false;
+    bool readActions = false, readDialogue = false, readScripts = false;
     while (in >> extension) {
         size_t count = 0;
+        if (extension == "CPP_SCRIPTS" && !readScripts) {
+            readScripts = true;
+            if (!(in >> count) || count > MaxNativeScripts) return false;
+            for (size_t i = 0; i < count; ++i) {
+                std::string name;
+                if (!(in >> std::quoted(name)) || name.empty() || name.size() > 128 ||
+                    std::find(s.nativeScripts.begin(), s.nativeScripts.end(), name) != s.nativeScripts.end())
+                    return false;
+                s.nativeScripts.push_back(std::move(name));
+            }
+            continue;
+        }
         if (extension == "DIALOGUE" && !readDialogue) {
             readDialogue = true;
             if (!(in >> std::quoted(s.dialogue) >> std::quoted(s.requiredQuestFlag) >> count) || count > 4) return false;

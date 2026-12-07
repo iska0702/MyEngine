@@ -79,34 +79,7 @@ DualSenseController& DualSenseController::Get() {
 DualSenseController::DualSenseController() {
     InitializeCRC32Table();
 
-    // Default Gameplay Adaptive Triggers cached:
-    // Left Trigger (L2 - Aim): Continuous resistance for realistic ADS pull
-    m_savedLeftTrigger.effect = DualSenseTriggerEffect::ContinuousResistance;
-    m_savedLeftTrigger.startPosition = 35;
-    m_savedLeftTrigger.force = 140;
-
-    // Right Trigger (R2 - Fire): Tactile Trigger Vibration for realistic recoil feedback
-    m_savedRightTrigger.effect = DualSenseTriggerEffect::Vibration;
-    m_savedRightTrigger.startPosition = 25;
-    m_savedRightTrigger.endPosition = 255;
-    m_savedRightTrigger.force = 220;
-    m_savedRightTrigger.frequency = 42;
-
-    m_savedLightR = 0;
-    m_savedLightG = 120;
-    m_savedLightB = 255;
-    m_savedPlayerLed = DualSensePlayerLed::Player1;
-
-    // Start active by default with default PlayStation cyan lightbar and Player 1 LED
     m_isActive = true;
-    m_leftTriggerConfig = m_savedLeftTrigger;
-    m_rightTriggerConfig = m_savedRightTrigger;
-    m_lightbarR = 0;
-    m_lightbarG = 120;
-    m_lightbarB = 255;
-    m_playerLed = DualSensePlayerLed::Player1;
-    m_muteLed = DualSenseMuteLed::Off;
-
     m_outputDirty = true;
 }
 
@@ -139,28 +112,6 @@ void DualSenseController::Shutdown() {
 
 void DualSenseController::Activate() {
     m_isActive = true;
-
-    if (m_savedLeftTrigger.effect == DualSenseTriggerEffect::None) {
-        m_savedLeftTrigger.effect = DualSenseTriggerEffect::ContinuousResistance;
-        m_savedLeftTrigger.startPosition = 35;
-        m_savedLeftTrigger.force = 140;
-    }
-    if (m_savedRightTrigger.effect == DualSenseTriggerEffect::None || m_savedRightTrigger.effect == DualSenseTriggerEffect::GallopingWeapon) {
-        m_savedRightTrigger.effect = DualSenseTriggerEffect::Vibration;
-        m_savedRightTrigger.startPosition = 25;
-        m_savedRightTrigger.endPosition = 255;
-        m_savedRightTrigger.force = 220;
-        m_savedRightTrigger.frequency = 42;
-    }
-
-    if (m_savedLightR == 0 && m_savedLightG == 0 && m_savedLightB == 0) {
-        m_savedLightR = 0;
-        m_savedLightG = 120;
-        m_savedLightB = 255;
-    }
-    if (m_savedPlayerLed == DualSensePlayerLed::None) {
-        m_savedPlayerLed = DualSensePlayerLed::Player1;
-    }
 
     {
         std::lock_guard<std::mutex> lock(m_outputMutex);
@@ -233,9 +184,15 @@ void DualSenseController::Resume() {
 }
 
 void DualSenseController::CloseDevice() {
-    if (m_deviceHandle != INVALID_HANDLE_VALUE) {
-        CloseHandle(m_deviceHandle);
-        m_deviceHandle = INVALID_HANDLE_VALUE;
+    {
+        std::lock_guard<std::mutex> lock(m_outputMutex);
+        m_bluetoothSpeakerReady = false;
+        m_lightbarSetupPending = false;
+        m_nativeOutput = false;
+        if (m_deviceHandle != INVALID_HANDLE_VALUE) {
+            CloseHandle(m_deviceHandle);
+            m_deviceHandle = INVALID_HANDLE_VALUE;
+        }
     }
 
     std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -248,6 +205,16 @@ void DualSenseController::CloseDevice() {
     m_productString.clear();
     m_isEdge = false;
     m_isDualShock4 = false;
+}
+
+HANDLE DualSenseController::DuplicateBluetoothSpeakerHandle(USHORT& reportLength) {
+    std::lock_guard<std::mutex> lock(m_outputMutex);
+    if (!m_nativeOutput || !m_bluetoothSpeakerReady) return INVALID_HANDLE_VALUE;
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    if (!DuplicateHandle(GetCurrentProcess(), m_deviceHandle, GetCurrentProcess(), &handle,
+                         0, FALSE, DUPLICATE_SAME_ACCESS)) return INVALID_HANDLE_VALUE;
+    reportLength = m_outputReportLength;
+    return handle;
 }
 
 bool DualSenseController::EnumerateAndOpenDevice() {
@@ -336,7 +303,8 @@ bool DualSenseController::EnumerateAndOpenDevice() {
             nullptr
         );
 
-        if (handle == INVALID_HANDLE_VALUE) {
+        const bool writable = handle != INVALID_HANDLE_VALUE;
+        if (!writable) {
             // Fallback: Read only / non-exclusive
             handle = CreateFileW(
                 devPath.c_str(),
@@ -404,7 +372,8 @@ bool DualSenseController::EnumerateAndOpenDevice() {
                 // Check if this interface is a primary gamepad collection
                 // Generic Desktop (0x01) with Gamepad (0x05) / Joystick (0x04) / Multi-axis (0x08)
                 // Or reports matching 64 (USB Full), 78 (BT Extended), or 10 (BT Basic)
-                if (caps.UsagePage != 0x01 && caps.InputReportByteLength < 10) {
+                if (caps.InputReportByteLength < 10 ||
+                    (caps.UsagePage == 0x01 && caps.Usage != 0x04 && caps.Usage != 0x05 && caps.Usage != 0x08)) {
                     isGamepadInterface = false;
                 }
             }
@@ -456,6 +425,18 @@ bool DualSenseController::EnumerateAndOpenDevice() {
             m_physicalConnection = DualSenseConnection::USB;
         }
         m_connectionType = m_physicalConnection;
+        {
+            std::lock_guard<std::mutex> lock(m_outputMutex);
+            m_bluetoothSpeakerReady = !isDS4 && m_physicalConnection == DualSenseConnection::Bluetooth;
+            m_nativeOutput = writable;
+            m_reportOutputFailure = true;
+            m_retryOutputAt = {};
+            m_lightbarSetupPending = !isDS4;
+            m_lightbarSetupAt = std::chrono::steady_clock::now() +
+                (m_bluetoothSpeakerReady ? std::chrono::milliseconds(3500) : std::chrono::milliseconds(0));
+        }
+        std::cout << "[DualSense] " << (pathIsBluetooth || (!pathIsUsb && reportLenIsBt) ? "Bluetooth" : "USB")
+            << " HID " << (writable ? "input/output" : "input only (write access unavailable)") << std::endl;
 
         {
             std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -930,15 +911,16 @@ void DualSenseController::SendOutputReport() {
         }
     }
 
-    if (m_deviceHandle == INVALID_HANDLE_VALUE) return;
-
     std::lock_guard<std::mutex> lock(m_outputMutex);
+    if (m_deviceHandle == INVALID_HANDLE_VALUE || !m_nativeOutput ||
+        std::chrono::steady_clock::now() < m_retryOutputAt) return;
 
     uint8_t buffer[1024] = {};
     DWORD bytesToWrite = 0;
     DWORD bytesWritten = 0;
 
     bool isBluetooth = (m_physicalConnection == DualSenseConnection::Bluetooth || m_connectionType == DualSenseConnection::Bluetooth);
+    const bool setupLightbar = m_lightbarSetupPending && std::chrono::steady_clock::now() >= m_lightbarSetupAt;
 
     // Encode trigger effects into hardware parameter arrays
     auto BitpackTriggerZones = [](const uint8_t strengthArray[10], uint8_t frequency, uint8_t mode, uint8_t& outMode, uint8_t outParams[10]) {
@@ -1108,10 +1090,10 @@ void DualSenseController::SendOutputReport() {
             bytesToWrite = 78;
         }
     } else if (!isBluetooth) {
-        // USB Output Report (Report ID 0x02, 64 bytes total on Windows)
+        // USB input is 64 bytes, but control report 0x02 is 48 bytes.
         buffer[0] = 0x02; // Report ID
         buffer[1] = 0xFF; // Valid flag 0 (Enable motors, triggers, audio volume & routing)
-        buffer[2] = 0xFF; // Valid flag 1: 0xFF (RELEASE_LEDS 0x08 | LIGHTBAR_ENABLE 0x20 | PLAYER_LED_ENABLE 0x10 | LIGHTBAR_SETUP 0x04 | MUTE_LED 0x01 | AUDIO2 0x80)
+        buffer[2] = 0xD7; // LED controls and audio preamp, without releasing the LEDs
         buffer[3] = m_rightRumble; // High-frequency weak motor
         buffer[4] = m_leftRumble;  // Low-frequency strong motor
         buffer[5] = m_headphoneVolume; // Headphone volume (default 0x7F = 100%)
@@ -1133,17 +1115,21 @@ void DualSenseController::SendOutputReport() {
         buffer[38] = 0x02; // +6dB preamp gain boost for internal speaker
 
         // Valid flag 2 at byte 39
-        buffer[39] = 0x07; // Valid flag 2: enable LED brightness (0x01) | lightbar setup (0x02) | compatible vibration v2 (0x04)
+        buffer[39] = 0x05; // LED brightness and compatible vibration v2
 
         // Lightbar setup & Player LEDs
-        buffer[42] = 0x02; // 0x02 = DS_OUTPUT_LIGHTBAR_SETUP_LIGHT_OUT (Disables boot fade sequence so host RGB takes effect immediately)
         buffer[43] = 0x00; // LED brightness (0 = High)
         buffer[44] = static_cast<uint8_t>(m_playerLed) | 0x20; // 0x20 = instant player LED hardware update bit
         buffer[45] = m_lightbarR; // Red
         buffer[46] = m_lightbarG; // Green
         buffer[47] = m_lightbarB; // Blue
 
-        bytesToWrite = 64;
+        bytesToWrite = 48;
+        if (setupLightbar) {
+            std::fill(buffer + 1, buffer + bytesToWrite, uint8_t{0});
+            buffer[39] = 0x02; // Lightbar setup
+            buffer[42] = 0x02; // End the controller's lightbar animation
+        }
     } else {
         // Bluetooth Output Report (Report ID 0x31, 78 bytes)
         static uint8_t s_outputSeq = 0;
@@ -1152,7 +1138,7 @@ void DualSenseController::SendOutputReport() {
         s_outputSeq = (s_outputSeq + 1) & 0x0F;
         buffer[2] = 0x10; // Magic DS_OUTPUT_TAG required by DualSense BT firmware
         buffer[3] = 0xFF; // Valid flag 0: enable rumble, triggers, audio volume & routing
-        buffer[4] = 0x57; // Valid flag 1: 0x57 (RELEASE_LEDS 0x08 | LIGHTBAR_ENABLE 0x04 | PLAYER_LED_ENABLE 0x10 | MIC_MUTE_LED 0x01 | POWER_SAVE 0x02 | HAPTIC_LPF 0x40)
+        buffer[4] = static_cast<uint8_t>(0x57 | (m_audioRouting == 0x30 ? 0x80 : 0));
         buffer[5] = m_rightRumble; // High-frequency weak motor
         buffer[6] = m_leftRumble;  // Low-frequency strong motor
         buffer[7] = m_headphoneVolume; // Headphone volume (100%)
@@ -1174,15 +1160,19 @@ void DualSenseController::SendOutputReport() {
         buffer[40] = 0x02; // +6dB preamp gain
 
         // Valid flag 2 at byte 41
-        buffer[41] = 0x07; // Valid flag 2: enable LED brightness (0x01) | lightbar setup (0x02) | compatible vibration v2 (0x04)
+        buffer[41] = 0x05; // LED brightness and compatible vibration v2
 
         // Lightbar setup & Player LEDs
-        buffer[44] = 0x02; // 0x02 = DS_OUTPUT_LIGHTBAR_SETUP_LIGHT_OUT (Immediate host RGB)
         buffer[45] = 0x00; // Player LED brightness (0 = High)
         buffer[46] = static_cast<uint8_t>(m_playerLed) | 0x20; // 0x20 = instant player LED update bit
         buffer[47] = m_lightbarR; // Red
         buffer[48] = m_lightbarG; // Green
         buffer[49] = m_lightbarB; // Blue
+        if (setupLightbar) {
+            std::fill(buffer + 3, buffer + 74, uint8_t{0});
+            buffer[41] = 0x02;
+            buffer[44] = 0x02;
+        }
 
         // Calculate Bluetooth CRC32 checksum over 0xA2 (BT HID output transaction byte) + buffer[0..73]
         uint8_t crcPayload[75] = {};
@@ -1200,29 +1190,47 @@ void DualSenseController::SendOutputReport() {
 
     OVERLAPPED writeOverlapped = {};
     writeOverlapped.hEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
-
-    BOOL writeRes = WriteFile(m_deviceHandle, buffer, bytesToWrite, &bytesWritten, &writeOverlapped);
-    if (!writeRes) {
-        DWORD err = GetLastError();
-        if (err == ERROR_IO_PENDING) {
-            DWORD waitRes = WaitForSingleObject(writeOverlapped.hEvent, 200);
-            if (waitRes == WAIT_OBJECT_0) {
-                GetOverlappedResult(m_deviceHandle, &writeOverlapped, &bytesWritten, FALSE);
-            } else {
-                CancelIoEx(m_deviceHandle, &writeOverlapped);
-                DWORD dummy = 0;
-                GetOverlappedResult(m_deviceHandle, &writeOverlapped, &dummy, TRUE);
-            }
-        } else {
-            HidD_SetOutputReport(m_deviceHandle, buffer, bytesToWrite);
+    if (!writeOverlapped.hEvent) return;
+    const auto writeReport = [&](DWORD length) -> DWORD {
+        ResetEvent(writeOverlapped.hEvent);
+        if (WriteFile(m_deviceHandle, buffer, length, &bytesWritten, &writeOverlapped))
+            return bytesWritten >= bytesToWrite ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
+        const DWORD error = GetLastError();
+        if (error != ERROR_IO_PENDING) return error;
+        if (WaitForSingleObject(writeOverlapped.hEvent, 40) == WAIT_OBJECT_0) {
+            if (!GetOverlappedResult(m_deviceHandle, &writeOverlapped, &bytesWritten, FALSE)) return GetLastError();
+            return bytesWritten >= bytesToWrite ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
         }
+        CancelIoEx(m_deviceHandle, &writeOverlapped);
+        GetOverlappedResult(m_deviceHandle, &writeOverlapped, &bytesWritten, TRUE);
+        return ERROR_TIMEOUT;
+    };
+    // The descriptor can advertise the larger audio report on the same collection.
+    // Send the native control size first, then use padding for drivers that require it.
+    DWORD result = writeReport(bytesToWrite);
+    if ((result == ERROR_INVALID_PARAMETER || result == ERROR_INVALID_USER_BUFFER ||
+         result == ERROR_INSUFFICIENT_BUFFER || result == ERROR_BAD_LENGTH) &&
+        m_outputReportLength > bytesToWrite && m_outputReportLength <= sizeof(buffer)) {
+        result = writeReport(m_outputReportLength);
     }
-
-    if (writeOverlapped.hEvent) {
-        CloseHandle(writeOverlapped.hEvent);
+    if (result == ERROR_INVALID_FUNCTION || result == ERROR_NOT_SUPPORTED) {
+        if (HidD_SetOutputReport(m_deviceHandle, buffer, bytesToWrite)) result = ERROR_SUCCESS;
     }
+    CloseHandle(writeOverlapped.hEvent);
 
-    m_outputDirty = false;
+    const bool sent = result == ERROR_SUCCESS;
+    if (setupLightbar && sent) m_lightbarSetupPending = false;
+    if (setupLightbar && !sent) m_lightbarSetupAt = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    if (!sent) {
+        m_retryOutputAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+        if (m_reportOutputFailure) {
+            std::cerr << "[DualSense] Control report write failed (Windows error " << result << ")" << std::endl;
+            m_reportOutputFailure = false;
+        }
+    } else {
+        m_reportOutputFailure = true;
+    }
+    m_outputDirty = !sent || setupLightbar;
 }
 
 void DualSenseController::Update(float dt) {
@@ -1385,6 +1393,7 @@ bool DualSenseController::IsButtonReleased(DualSenseButton button) const {
 }
 
 void DualSenseController::SetRumble(float leftMotor, float rightMotor) {
+    std::lock_guard<std::mutex> lock(m_outputMutex);
     if (!m_isActive) {
         if (m_leftRumble != 0 || m_rightRumble != 0) {
             m_leftRumble = 0;
@@ -1404,8 +1413,8 @@ void DualSenseController::SetRumble(float leftMotor, float rightMotor) {
 }
 
 void DualSenseController::PlayRumble(float leftMotor, float rightMotor, float durationSeconds) {
-    SetRumble(leftMotor, rightMotor);
-    m_rumbleTimer = durationSeconds;
+    m_rumbleTimer = std::isfinite(durationSeconds) && durationSeconds > 0.f ? durationSeconds : 0.f;
+    SetRumble(m_rumbleTimer > 0.f ? leftMotor : 0.f, m_rumbleTimer > 0.f ? rightMotor : 0.f);
 }
 
 void DualSenseController::SetLightbar(uint8_t r, uint8_t g, uint8_t b) {
@@ -1446,6 +1455,8 @@ void DualSenseController::SetMuteLed(DualSenseMuteLed led) {
 }
 
 void DualSenseController::SetSpeakerVolume(uint8_t volume) {
+    std::lock_guard<std::mutex> lock(m_outputMutex);
+    if (volume) volume = (std::clamp)(volume, uint8_t{0x3D}, uint8_t{0x64});
     if (m_speakerVolume != volume) {
         m_speakerVolume = volume;
         m_outputDirty = true;
@@ -1460,15 +1471,15 @@ void DualSenseController::SetHeadphoneVolume(uint8_t volume) {
 }
 
 void DualSenseController::SetAudioRouting(uint8_t routingFlags) {
-    if (m_audioRouting != routingFlags) {
-        m_audioRouting = routingFlags;
-        m_outputDirty = true;
-    }
+    std::lock_guard<std::mutex> lock(m_outputMutex);
+    m_audioRouting = routingFlags;
+    m_outputDirty = true;
 }
 
 void DualSenseController::SetLeftTriggerEffect(const DualSenseTriggerConfig& config) {
     {
         std::lock_guard<std::mutex> lock(m_outputMutex);
+        m_leftTriggerPulseTimer = 0.f;
         m_savedLeftTrigger = config;
         if (m_leftTriggerConfig == config) return;
         m_leftTriggerConfig = config;
@@ -1482,6 +1493,7 @@ void DualSenseController::SetLeftTriggerEffect(const DualSenseTriggerConfig& con
 void DualSenseController::SetRightTriggerEffect(const DualSenseTriggerConfig& config) {
     {
         std::lock_guard<std::mutex> lock(m_outputMutex);
+        m_rightTriggerPulseTimer = 0.f;
         m_savedRightTrigger = config;
         if (m_rightTriggerConfig == config) return;
         m_rightTriggerConfig = config;
@@ -1581,6 +1593,10 @@ bool DualSenseController::IsTriggerVibrating(bool right) const {
 }
 
 void DualSenseController::PlayTriggerVibration(bool left, bool right, uint8_t amplitude, uint8_t frequency, float durationSeconds) {
+    if (!std::isfinite(durationSeconds) || durationSeconds <= 0.f) {
+        StopTriggerVibration(left, right);
+        return;
+    }
     {
         std::lock_guard<std::mutex> lock(m_outputMutex);
         DualSenseTriggerConfig pulseCfg;
@@ -1744,13 +1760,13 @@ DualSenseProfile DualSenseController::GetBuiltInProfile(DualSenseProfilePreset p
             p.name = "Default Profile";
             p.leftTrigger.effect = DualSenseTriggerEffect::None;
             p.rightTrigger.effect = DualSenseTriggerEffect::None;
-            p.lightbarMode = 0; // PlayStation Blue
-            p.lightbarColor[0] = 0.0f; p.lightbarColor[1] = 0.47f; p.lightbarColor[2] = 1.0f;
-            p.playerLed = DualSensePlayerLed::Player1;
+            p.lightbarMode = 0;
+            p.lightbarColor[0] = 0.0f; p.lightbarColor[1] = 0.0f; p.lightbarColor[2] = 0.0f;
+            p.playerLed = DualSensePlayerLed::None;
             p.muteLed = DualSenseMuteLed::Off;
             p.touchpadAsMouse = false;
             p.gyroAiming = false;
-            p.audioToHaptics = true;
+            p.audioToHaptics = false;
             p.audioToHapticsGain = 1.0f;
             break;
         }
