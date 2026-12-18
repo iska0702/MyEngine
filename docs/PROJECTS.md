@@ -11,6 +11,10 @@ Choose a parent folder and enter a project name in **Create project**. The edito
 
 Project > Project Settings configures the name, first .level/.pak, main-menu HTML, splash HTML/image/video, splash duration, initial menu visibility, window dimensions and store platform. Paths are relative to the .idkp directory. An empty first-level setting uses the saved editor scene. Startup settings apply on the next launch. Save the project settings before closing.
 
+**Project Settings → DualSense** sets the defaults included in each game build. Sphere speaker sound, R2 feedback and gyro aiming start disabled. The same settings can be edited in **Touchpad & Gyro**, where changes are saved to the project. Rebuild the game to export updated defaults. **Invert gyro left/right** reverses horizontal gyro motion when enabled.
+
+The project descriptor also stores touchpad settings, stick sensitivity, deadzones, camera pitch inversion and whether to allow the Bluetooth controller speaker. Input Mapping saves bindings and sensitivity to `Content/Config/input_bindings.ini`, which is included in the game build. The scene stores master volume, upscaler sharpness and frame generation settings. The USB playback endpoint selected for DualShock 4 is specific to the local PC and is kept in `Saved`.
+
 Additional project settings: developer, version and description; gravity XYZ, simulation frequency and maximum substeps; player walking/running/crouching speeds, jump velocity, push force and gravity; camera FOV; ragdoll total mass, bone collider radius, angular damping and joint swing/twist limit. Old descriptors use compatible defaults. Settings are validated and stored as tuning_* fields. Runtime defaults apply on the next launch.
 
 Inspector > Collider & Rigidbody exposes mass in kilograms, friction, bounce, gravity, CCD, linear/angular damping and force/impulse XYZ controls for dynamic bodies. A force button applies one force sample; an impulse changes momentum immediately. These controls use the actual PhysX body. Rigidbody mass uses setMassAndUpdateInertia rather than treating kilograms as density.

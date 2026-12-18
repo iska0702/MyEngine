@@ -35,17 +35,48 @@ void PhysicsSystem::SetVehicleInput(uint32_t id,float throttle,float steer,float
 float PhysicsSystem::VehicleRPM(uint32_t id)const{auto i=m_vehicles.find(id);return i==m_vehicles.end()||!i->second.dynamics?0:i->second.dynamics->engine.rotationSpeed*30/physx::PxPi;}
 int PhysicsSystem::VehicleGear(uint32_t id)const{auto i=m_vehicles.find(id);return i==m_vehicles.end()||!i->second.dynamics?0:int(i->second.dynamics->gearbox.currentGear)-1;}
 float PhysicsSystem::VehicleSlip(uint32_t id)const{auto i=m_vehicles.find(id);if(i==m_vehicles.end()||!i->second.dynamics)return 0;float slip=0;for(float s:i->second.dynamics->slips)slip=(std::max)(slip,std::abs(s));return slip;}
+void PhysicsSystem::StepWind(Renderer* renderer) {
+    using namespace physx;
+    const auto& rain = EngineRain::RainSystem::Get();
+    if (!renderer || !rain.GetSettings().wind.movesObjects) return;
+    const auto& wind = rain.GetDebugStats().currentWind;
+    const PxVec3 air(wind.x, 0.f, wind.z);
+    if (air.magnitudeSquared() < .01f) return;
+    const auto& water = WaterSimulation::Get();
+    const auto apply = [&](const auto& model) {
+        if (model.material.preset == Renderer::MaterialPreset::Water || water.IsWaterMesh(model.modelId)) return;
+        const auto actor = m_actors.find(model.modelId);
+        if (actor == m_actors.end() || actor->second.bodyType != BodyType::Dynamic || !actor->second.actor) return;
+        auto* body = actor->second.actor->template is<PxRigidDynamic>();
+        if (!body || body->getRigidBodyFlags().isSet(PxRigidBodyFlag::eKINEMATIC) ||
+            body->getActorFlags().isSet(PxActorFlag::eDISABLE_SIMULATION)) return;
+        const auto relative = air - body->getLinearVelocity().multiply(PxVec3(1.f, 0.f, 1.f));
+        const float speed = relative.magnitude();
+        if (speed < .1f) return;
+        const auto direction = relative / speed;
+        const auto size = body->getWorldBounds(1.0f).getDimensions();
+        const float area = std::clamp(size.y * (std::abs(direction.x) * size.z +
+                                                 std::abs(direction.z) * size.x), .01f, 100.f);
+        const auto force = direction * (.6f * area * speed * speed);
+        if (body->isSleeping() && force.magnitudeSquared() < .25f) return;
+        body->addForce(force, PxForceMode::eFORCE);
+    };
+    for (const auto& model : renderer->GetModels()) apply(model);
+    for (const auto& model : renderer->GetDynamicModels()) apply(model);
+}
 void PhysicsSystem::SimulateStep(float dt,Renderer* renderer){
     if(!m_scene||!std::isfinite(dt)||dt<=0)return;
     if(m_vehicles.empty()){
         EngineAnim::Ragdoll::StepAll(dt);
         StepWater(dt);
+        StepWind(renderer);
         m_scene->simulate(dt);m_scene->fetchResults(true);return;
     }
     AdvanceVehicleScene(*m_scene,dt,[&](float h){
         EngineAnim::Ragdoll::StepAll(h);
         StepVehicles(h,renderer);
         StepWater(h);
+        StepWind(renderer);
     });
 }
 void PhysicsSystem::StepVehicles(float dt,Renderer* renderer){
@@ -56,7 +87,9 @@ void PhysicsSystem::StepVehicles(float dt,Renderer* renderer){
         auto body=actor->second.actor->template is<PxRigidDynamic>();if(!body||(body->getRigidBodyFlags()&PxRigidBodyFlag::eKINEMATIC))continue;
         auto& state=m_vehicles[model.modelId];
         auto settings=model.vehicle;
-        if(settings.weatherGrip)settings.wetness=(std::max)(settings.wetness,EngineRain::RainSystem::Get().GetDebugStats().currentWetness);
+        const auto& rain = EngineRain::RainSystem::Get();
+        if(settings.weatherGrip && rain.GetSettings().zone.Contains(model.position.x, model.position.z))
+            settings.wetness=(std::max)(settings.wetness,rain.GetDebugStats().currentWetness);
         SimulateVehicle(*m_physics,*m_scene,*m_defaultMaterial,*body,settings,XM3ToPx(model.scale),state,dt);
     }};
     step(renderer->GetModels());step(renderer->GetDynamicModels());

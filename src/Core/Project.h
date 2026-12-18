@@ -24,6 +24,25 @@ inline std::string NewShaderAppId() {
 namespace fs = std::filesystem;
 inline fs::path Path(const std::string& value) { return fs::path(std::u8string(value.begin(),value.end())); }
 inline std::string Utf8(const fs::path& value) { auto s=value.u8string();return {s.begin(),s.end()}; }
+struct DualSenseSettings {
+    bool sphereSound = false;
+    bool sphereR2 = false;
+    bool gyro = false;
+    bool invertYaw = false;
+    float yawSensitivity = 1.0f;
+    float pitchSensitivity = 1.0f;
+    bool touchpadMouse = false;
+    float touchpadSensitivity = 1.2f;
+    float stickLookSensitivity = 2.5f;
+    bool invertLookY = false;
+    float stickDeadzone = 0.08f;
+    float triggerDeadzone = 0.05f;
+    bool bluetoothAudio = true;
+    bool dualShockSphereSound = false;
+
+    bool operator==(const DualSenseSettings&) const = default;
+};
+
 struct Project {
     fs::path file;
     std::string name="New Project", content="Content", editorScene="Saved/Editor.save";
@@ -39,6 +58,7 @@ struct Project {
     int width=1280,height=720;
     bool startWithMenu=true;
     ProjectTuning tuning;
+    DualSenseSettings dualSense;
     HUDLayout hud;
     std::string developer,version="1.0.0",description;
     std::string shaderAppId;
@@ -60,6 +80,13 @@ struct Project {
                 if(dash?shaderAppId[i]!='-':!std::isxdigit(static_cast<unsigned char>(shaderAppId[i])))throw std::runtime_error("Invalid ASD application GUID");}
         }
         tuning.Validate();
+        const auto validSensitivity = [](float value) { return value >= 0.1f && value <= 5.0f; };
+        if (!validSensitivity(dualSense.yawSensitivity) || !validSensitivity(dualSense.pitchSensitivity))
+            throw std::runtime_error("Invalid DualSense gyro sensitivity");
+        const auto inRange=[](float value,float lo,float hi){return value>=lo&&value<=hi;};
+        if (!inRange(dualSense.touchpadSensitivity,.2f,3.f) || !inRange(dualSense.stickLookSensitivity,.5f,8.f) ||
+            !inRange(dualSense.stickDeadzone,.01f,.4f) || !inRange(dualSense.triggerDeadzone,.01f,.3f))
+            throw std::runtime_error("Invalid controller input settings");
         ValidateHUD(hud);
         if(name.empty()||name.size()>200)throw std::runtime_error("Invalid project name");
         if(width<320||width>16384||height<240||height>16384)throw std::runtime_error("Invalid window resolution");
@@ -86,6 +113,13 @@ struct Project {
         out<<"steamAppId "<<steamAppId<<"\nsteamRestart "<<steamRestart<<'\n';
         auto values=tuning;values.Visit([&](auto key,float value,auto,auto,auto,auto){out<<"tuning_"<<key<<' '<<value<<'\n';});
         WriteHUD(out, hud);
+        out << "#dualSense " << dualSense.sphereSound << ' ' << dualSense.sphereR2 << ' '
+            << dualSense.gyro << ' ' << dualSense.invertYaw << ' ' << dualSense.yawSensitivity
+            << ' ' << dualSense.pitchSensitivity << '\n';
+        out << "#controllerInput " << dualSense.touchpadMouse << ' ' << dualSense.touchpadSensitivity
+            << ' ' << dualSense.stickLookSensitivity << ' ' << dualSense.invertLookY << ' '
+            << dualSense.stickDeadzone << ' ' << dualSense.triggerDeadzone << ' '
+            << dualSense.bluetoothAudio << ' ' << dualSense.dualShockSphereSound << '\n';
         out<<"splashSeconds "<<splashSeconds<<"\nwidth "<<width<<"\nheight "<<height<<"\nstartWithMenu "<<startWithMenu<<'\n';
         return out.str();
     }
@@ -109,6 +143,20 @@ struct Project {
         while(std::getline(in,line)){
             std::istringstream row(line);std::string key;if(!(row>>key))continue;
             if(key=="#hudWidget"){ReadHUDWidget(row,p.hud);continue;}
+            if (key == "#dualSense") {
+                if (!(row >> p.dualSense.sphereSound >> p.dualSense.sphereR2 >> p.dualSense.gyro
+                    >> p.dualSense.invertYaw >> p.dualSense.yawSensitivity >> p.dualSense.pitchSensitivity))
+                    throw std::runtime_error("Invalid DualSense project settings");
+                continue;
+            }
+            if (key == "#controllerInput") {
+                if (!(row >> p.dualSense.touchpadMouse >> p.dualSense.touchpadSensitivity
+                    >> p.dualSense.stickLookSensitivity >> p.dualSense.invertLookY
+                    >> p.dualSense.stickDeadzone >> p.dualSense.triggerDeadzone
+                    >> p.dualSense.bluetoothAudio >> p.dualSense.dualShockSphereSound))
+                    throw std::runtime_error("Invalid controller input project settings");
+                continue;
+            }
             if(key[0]=='#')continue;
             std::string* target=nullptr;
             if(key=="name")target=&p.name;else if(key=="content")target=&p.content;

@@ -193,6 +193,7 @@ public:
     void DrawUI(Renderer* renderer, Camera* camera);
 
 private:
+    void StepWind(Renderer* renderer);
     PhysicsSystem();
     ~PhysicsSystem();
     PhysicsSystem(const PhysicsSystem&) = delete;

@@ -55,7 +55,7 @@ public:
     DualSenseAudioSystem();
     ~DualSenseAudioSystem();
 
-    bool Initialize();
+    bool Initialize(bool autoSelectDevice = true);
     void Shutdown();
 
     // Device Management
@@ -82,8 +82,6 @@ public:
     float GetMasterVolume() const { return m_masterVolume; }
     void SetChannelRouting(DualSenseChannelRouting routing) { m_channelRouting = routing; }
     DualSenseChannelRouting GetChannelRouting() const { return m_channelRouting; }
-    void SetGameplaySoundsEnabled(bool enabled) { m_gameplaySoundsEnabled = enabled; }
-    bool IsGameplaySoundsEnabled() const { return m_gameplaySoundsEnabled; }
     // Bluetooth Audio Management
     bool SelectBluetoothDevice();
 #if defined(_WIN32)
@@ -92,12 +90,14 @@ public:
     bool SelectPlaybackEndpoint(const std::wstring& id);
     bool IsEndpointMuted() const;
     bool IsBluetoothSpeakerSelected() const { return m_bluetoothSpeaker != nullptr; }
+    void ClosePlaybackDevice() { CloseAudioDevice(); }
 #else
     bool SelectBluetoothSpeaker() { return false; }
     bool SelectControllerSpeaker() { return false; }
     bool SelectPlaybackEndpoint(const std::wstring&) { return false; }
     bool IsEndpointMuted() const { return false; }
     bool IsBluetoothSpeakerSelected() const { return false; }
+    void ClosePlaybackDevice() { StopAllSounds(); }
 #endif
     bool IsCurrentDeviceBluetooth() const;
     void SetBluetoothAudioEnabled(bool enabled) { m_bluetoothAudioEnabled = enabled; }
@@ -170,7 +170,6 @@ private:
     std::vector<ActiveSound> m_activeSounds;
     std::atomic<float> m_masterVolume{1.0f};
     std::atomic<DualSenseChannelRouting> m_channelRouting{DualSenseChannelRouting::Auto};
-    bool m_gameplaySoundsEnabled = false;
     std::atomic<bool> m_bluetoothAudioEnabled{true};
     std::atomic<bool> m_bluetoothSpeakerSim{true};
     int m_bluetoothBufferMs = 80;

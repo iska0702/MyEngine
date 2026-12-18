@@ -585,6 +585,16 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
     }
     m_weather.Update(dt, m_settings);
     m_accumulatedTime += dt;
+    XMFLOAT3 windFinal{};
+    const auto& wind = m_settings.wind;
+    const float length = std::hypot(wind.direction.x, wind.direction.z);
+    if (wind.enabled && std::isfinite(length) && length > .0001f &&
+        std::isfinite(wind.speed) && wind.speed > 0.f) {
+        const float gust = wind.gustStrength * std::sin(m_accumulatedTime * wind.gustFrequency * XM_2PI);
+        const float speed = std::clamp(wind.speed + gust, 0.f, 60.f);
+        windFinal = {wind.direction.x / length * speed, 0.f, wind.direction.z / length * speed};
+    }
+    m_debugStats.currentWind = windFinal;
 
     m_collisionCounterTimer += dt;
     if (m_collisionCounterTimer >= 1.0f) {
@@ -677,28 +687,17 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
         ReallocateParticles(targetCount);
     }
 
-    // 2. Compute Wind Vector with gust turbulence
-    XMFLOAT3 windFinal = { 0.0f, 0.0f, 0.0f };
-    if (m_settings.wind.enabled) {
-        float gust = m_settings.wind.gustStrength * sinf(m_accumulatedTime * m_settings.wind.gustFrequency * XM_2PI);
-        float totalWindSpeed = (std::max)(0.0f, m_settings.wind.speed + gust);
-
-        XMVECTOR windDir = XMLoadFloat3(&m_settings.wind.direction);
-        windDir = XMVector3Normalize(windDir);
-        XMVECTOR windVec = windDir * totalWindSpeed;
-        XMStoreFloat3(&windFinal, windVec);
-    }
-    m_debugStats.currentWind = windFinal;
-
-    float areaR = m_settings.areaRadius;
+    const auto& zone = m_settings.zone;
+    const auto& center = zone.enabled ? zone.center : cameraPos;
+    const float areaR = zone.enabled ? zone.halfExtent : m_settings.areaRadius;
     float areaH = m_settings.areaHeight;
 
-    float minX = cameraPos.x - areaR;
-    float maxX = cameraPos.x + areaR;
-    float minZ = cameraPos.z - areaR;
-    float maxZ = cameraPos.z + areaR;
-    const float minY = isSnow ? (std::max)(-.5f, cameraPos.y - areaH * .5f) : -.5f;
-    const float maxY = isSnow ? (std::max)(minY + 1.f, cameraPos.y + areaH) : (std::max)(cameraPos.y + areaH, 18.f);
+    float minX = center.x - areaR;
+    float maxX = center.x + areaR;
+    float minZ = center.z - areaR;
+    float maxZ = center.z + areaR;
+    const float minY = zone.enabled ? center.y - 1.f : isSnow ? (std::max)(-.5f, center.y - areaH * .5f) : -.5f;
+    const float maxY = zone.enabled ? center.y + areaH : isSnow ? (std::max)(minY + 1.f, center.y + areaH) : (std::max)(center.y + areaH, 18.f);
     const bool seedSnow = isSnow && !m_snowVolumeInitialized;
     m_snowVolumeInitialized = isSnow;
     const auto randomUnit = [] { return static_cast<float>(rand()) / RAND_MAX; };
@@ -759,6 +758,13 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
             prevPos = {drop.position.x, maxY, drop.position.z};
         }
 
+        if (zone.enabled && (!zone.Contains(prevPos.x, prevPos.z) ||
+            !zone.Contains(drop.position.x, drop.position.z) || prevPos.y > maxY)) {
+            drop.position = {std::lerp(minX, maxX, randomUnit()), maxY,
+                             std::lerp(minZ, maxZ, randomUnit())};
+            continue;
+        }
+
         bool collided = false;
         bool sheltered = false;
         XMFLOAT3 hitPos = drop.position;
@@ -815,24 +821,24 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
 
             // Respawn drop at top
             drop.position.y = maxY;
-            drop.position.x = cameraPos.x + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
-            drop.position.z = cameraPos.z + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
+            drop.position.x = center.x + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
+            drop.position.z = center.z + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
             continue;
         }
 
         if (sheltered) {
             // Rain is blocked by the 3D model above it: no drop can exist in this shadow column!
             drop.position.y = maxY;
-            drop.position.x = cameraPos.x + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
-            drop.position.z = cameraPos.z + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
+            drop.position.x = center.x + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
+            drop.position.z = center.z + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
             continue;
         }
 
         // Volume boundary wrapping
         if (!isSnow && (drop.position.y < minY || drop.position.x < minX || drop.position.x > maxX || drop.position.z < minZ || drop.position.z > maxZ)) {
             drop.position.y = maxY;
-            drop.position.x = cameraPos.x + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
-            drop.position.z = cameraPos.z + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
+            drop.position.x = center.x + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
+            drop.position.z = center.z + ((static_cast<float>(rand()) / RAND_MAX) * 2.0f - 1.0f) * areaR;
         }
 
         // 4. Build Billboard Streak Geometry
@@ -877,7 +883,7 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
         XMStoreFloat3(&v2, endP + side);
         XMStoreFloat3(&v3, endP - side);
 
-        float volumeOpacity = RainVolumeOpacity(drop.position.x, drop.position.z, cameraPos.x, cameraPos.z, areaR);
+        float volumeOpacity = RainVolumeOpacity(drop.position.x, drop.position.z, center.x, center.z, areaR);
         if (volumeOpacity <= 0.001f) continue;
         const float alpha = drop.alpha * volumeOpacity * (isSnow ? (std::clamp)(m_settings.intensity, 0.f, 1.5f) : 1.f);
         XMFLOAT4 streakCol = XMFLOAT4(1.0f, 1.0f, isSnow ? 0.f : 1.f, alpha);
@@ -927,7 +933,7 @@ void RainSystem::Update(float dt, const XMFLOAT3& cameraPos, const std::vector<C
         }
         if (s.type != 3) ++activeSplashes;
         float lifeRatio = s.life / s.maxLife;
-        float volumeOpacity = RainVolumeOpacity(s.position.x, s.position.z, cameraPos.x, cameraPos.z, areaR);
+        float volumeOpacity = RainVolumeOpacity(s.position.x, s.position.z, center.x, center.z, areaR);
         float alpha = s.alpha * volumeOpacity * (1.0f - lifeRatio);
 
         if (s.type == 3) {

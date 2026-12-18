@@ -63,13 +63,18 @@ public:
         }
     }
 
-    void Advance(double seconds, float rainMillimetersPerHour, float evaporationMillimetersPerHour) {
+    void Advance(double seconds, float rainMillimetersPerHour, float evaporationMillimetersPerHour,
+                 const std::array<bool, Count>* rainMask = nullptr) {
         constexpr double metersPerMillimeterPerHour = 1.0 / 3600000.0;
         for (auto& basin : basins) {
             size_t wetCells = 0;
-            for (const int i : basin.cells) wetCells += floor[i] < basin.level;
+            size_t rainCells = 0;
+            for (const int i : basin.cells) {
+                wetCells += floor[i] < basin.level;
+                rainCells += !rainMask || (*rainMask)[i];
+            }
             const double delta = seconds * metersPerMillimeterPerHour *
-                (rainMillimetersPerHour * basin.cells.size() - evaporationMillimetersPerHour * wetCells);
+                (rainMillimetersPerHour * rainCells - evaporationMillimetersPerHour * wetCells);
             basin.volume = (std::clamp)(basin.volume + delta, 0.0, basin.capacity);
             double low = basin.bottom, high = basin.rim;
             for (int iteration = 0; iteration < 20; ++iteration) {

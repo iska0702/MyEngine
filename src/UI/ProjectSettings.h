@@ -5,11 +5,45 @@
 #include "imgui.h"
 #include "Renderer/AdvancedShaderDelivery.h"
 namespace EngineProject {
+inline bool DrawDualSenseProjectControls(DualSenseSettings& settings) {
+    bool save = ImGui::Checkbox("Physics sphere sound", &settings.sphereSound);
+    save |= ImGui::Checkbox("Physics sphere R2 feedback", &settings.sphereR2);
+    save |= ImGui::Checkbox("Enable gyro aiming", &settings.gyro);
+    ImGui::BeginDisabled(!settings.gyro);
+    save |= ImGui::Checkbox("Invert gyro left/right", &settings.invertYaw);
+    ImGui::SliderFloat("Gyro yaw sensitivity", &settings.yawSensitivity, 0.1f, 5.0f, "%.2fx");
+    save |= ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::SliderFloat("Gyro pitch sensitivity", &settings.pitchSensitivity, 0.1f, 5.0f, "%.2fx");
+    save |= ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::EndDisabled();
+    save |= ImGui::Checkbox("Touchpad as mouse", &settings.touchpadMouse);
+    ImGui::SliderFloat("Touchpad sensitivity", &settings.touchpadSensitivity, .2f, 3.f);
+    save |= ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::SliderFloat("Stick look sensitivity", &settings.stickLookSensitivity, .5f, 8.f);
+    save |= ImGui::IsItemDeactivatedAfterEdit();
+    save |= ImGui::Checkbox("Invert camera pitch", &settings.invertLookY);
+    ImGui::SliderFloat("Controller stick deadzone", &settings.stickDeadzone, .01f, .4f);
+    save |= ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::SliderFloat("Controller trigger deadzone", &settings.triggerDeadzone, .01f, .3f);
+    save |= ImGui::IsItemDeactivatedAfterEdit();
+    save |= ImGui::Checkbox("Allow DualSense Bluetooth speaker", &settings.bluetoothAudio);
+    save |= ImGui::Checkbox("DualShock 4 physics sphere sound", &settings.dualShockSphereSound);
+    return save;
+}
+
 inline void DrawSettings(bool& visible,HWND owner,const std::function<bool()>& saveScene){
     static Project draft;
+    static DualSenseSettings lastSavedDualSense;
     static bool wasVisible=false;
     if(!visible||!active){wasVisible=false;return;}
-    if(!wasVisible || draft.file!=current.file)draft=current;
+    if(!wasVisible || draft.file!=current.file) {
+        draft=current;
+        lastSavedDualSense=current.dualSense;
+    }
+    if (lastSavedDualSense != current.dualSense) {
+        draft.dualSense = current.dualSense;
+        lastSavedDualSense = current.dualSense;
+    }
     draft.hud=current.hud;
     wasVisible=true;
     ImGui::SetNextWindowSize(ImVec2(680,640),ImGuiCond_FirstUseEver);
@@ -27,6 +61,7 @@ inline void DrawSettings(bool& visible,HWND owner,const std::function<bool()>& s
         text("Main menu (HTML)",draft.mainMenu);text("Splash (HTML)",draft.splash);
         ImGui::SliderFloat("Splash seconds",&draft.splashSeconds,0,30);ImGui::Checkbox("Show menu on game startup",&draft.startWithMenu);
         ImGui::InputInt("Window width",&draft.width);ImGui::InputInt("Window height",&draft.height);
+        if (ImGui::CollapsingHeader("DualSense")) DrawDualSenseProjectControls(draft.dualSense);
         if(ImGui::CollapsingHeader("Steam")){
             ImGui::InputScalar("Steam App ID",ImGuiDataType_U32,&draft.steamAppId);
             ImGui::Checkbox("Restart through Steam",&draft.steamRestart);

@@ -386,7 +386,7 @@ private:
     DualSenseMuteLed m_muteLed = DualSenseMuteLed::Off;
 
     // Hardware Audio Controls
-    uint8_t m_speakerVolume = 0x64;   // Maximum supported by the DualSense speaker
+    uint8_t m_speakerVolume = 0;      // Enable the speaker when a project or preview requests it
     uint8_t m_headphoneVolume = 0x7F; // 100% [0x00..0x7F]
     uint8_t m_audioRouting = 0x30;    // Route audio to internal speaker (unmute!)
 

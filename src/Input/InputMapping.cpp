@@ -390,11 +390,12 @@ void InputMapping::BindActionGamepad(const std::string& actionName, uint32_t gam
 
 bool InputMapping::SaveToFile(const std::string& filepath) {
     std::string target = filepath.empty() ? EnginePlatform::PlatformUtils::ResolveContentPath("Config/input_bindings.ini") : filepath;
+    const std::filesystem::path path(std::u8string(target.begin(), target.end()));
     std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(target).parent_path(), ec);
+    if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path(), ec);
 
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    std::ofstream file(target);
+    std::ofstream file(path);
     if (!file.is_open()) return false;
 
     file << "# MyEngine Input Mapping Configuration\n";
@@ -405,27 +406,26 @@ bool InputMapping::SaveToFile(const std::string& filepath) {
     file << "invert_y = " << (m_invertY ? 1 : 0) << "\n\n";
 
     file << "[Bindings]\n";
+    const auto writeBindings = [&](const std::string& name, const std::vector<KeyBinding>& bindings) {
+        file << name << " = " << bindings.size();
+        for (const auto& b : bindings)
+            file << ' ' << b.vKey << ' ' << b.mouseButton << ' ' << b.gamepadButton << ' '
+                 << b.isGamepadAxis << ' ' << b.gamepadAxisIndex << ' ' << b.scale;
+        file << '\n';
+    };
     for (const auto& pair : m_actions) {
-        file << pair.first << "_key = ";
-        if (!pair.second.keyboardBindings.empty()) {
-            file << pair.second.keyboardBindings[0].vKey << "\n";
-        } else {
-            file << "0\n";
-        }
-        file << pair.first << "_pad = ";
-        if (!pair.second.gamepadBindings.empty()) {
-            file << pair.second.gamepadBindings[0].gamepadButton << "\n";
-        } else {
-            file << "0\n";
-        }
+        writeBindings(pair.first + "_keys", pair.second.keyboardBindings);
+        writeBindings(pair.first + "_gamepad", pair.second.gamepadBindings);
     }
-    return true;
+    file.close();
+    return static_cast<bool>(file);
 }
 
 bool InputMapping::LoadFromFile(const std::string& filepath) {
     std::string target = filepath.empty() ? EnginePlatform::PlatformUtils::ResolveContentPath("Config/input_bindings.ini") : filepath;
+    const std::filesystem::path path(std::u8string(target.begin(), target.end()));
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    std::ifstream file(target);
+    std::ifstream file(path);
     if (!file.is_open()) return false;
 
     std::string line;
@@ -440,10 +440,50 @@ bool InputMapping::LoadFromFile(const std::string& filepath) {
         val.erase(0, val.find_first_not_of(" \t"));
         val.erase(val.find_last_not_of(" \t") + 1);
 
-        if (key == "mouse_sensitivity") m_mouseSensitivity = std::stof(val);
-        else if (key == "gamepad_sensitivity") m_gamepadSensitivity = std::stof(val);
-        else if (key == "stick_deadzone") m_stickDeadzone = std::stof(val);
+        std::istringstream value(val);
+        const auto readFloat = [&](float& setting, float lo, float hi) {
+            float number;
+            if (value >> number && std::isfinite(number) && number >= lo && number <= hi)
+                setting = number;
+        };
+        if (key == "mouse_sensitivity") readFloat(m_mouseSensitivity, .1f, 3.f);
+        else if (key == "gamepad_sensitivity") readFloat(m_gamepadSensitivity, .1f, 3.f);
+        else if (key == "stick_deadzone") readFloat(m_stickDeadzone, .05f, .4f);
         else if (key == "invert_y") m_invertY = (val == "1" || val == "true");
+        else {
+            const auto suffix = key.find_last_of('_');
+            if (suffix == std::string::npos) continue;
+            const auto action = m_actions.find(key.substr(0, suffix));
+            if (action == m_actions.end()) continue;
+            const auto type = key.substr(suffix + 1);
+            auto& keys = action->second.keyboardBindings;
+            auto& pads = action->second.gamepadBindings;
+            if (type == "key") {
+                int code;
+                if (value >> code && code > 0 && code <= 255 && (keys.empty() || keys.front().vKey != code))
+                    keys = {{code, -1, 0}};
+                continue;
+            }
+            if (type == "pad") {
+                uint32_t button;
+                if (value >> button && button && (pads.empty() || pads.front().gamepadButton != button))
+                    pads = {{0, -1, button}};
+                continue;
+            }
+            if (type != "keys" && type != "gamepad") continue;
+            size_t count;
+            if (!(value >> count) || count > 64) continue;
+            std::vector<KeyBinding> bindings;
+            for (size_t i = 0; i < count; ++i) {
+                KeyBinding b;
+                if (!(value >> b.vKey >> b.mouseButton >> b.gamepadButton >> b.isGamepadAxis
+                    >> b.gamepadAxisIndex >> b.scale) || b.vKey < 0 || b.vKey > 255 ||
+                    b.mouseButton < -1 || b.mouseButton > 4 || b.gamepadAxisIndex < 0 ||
+                    b.gamepadAxisIndex > 5 || !std::isfinite(b.scale)) break;
+                bindings.push_back(b);
+            }
+            if (bindings.size() == count) (type == "keys" ? keys : pads) = std::move(bindings);
+        }
     }
     return true;
 }
@@ -590,9 +630,13 @@ void InputMapping::DrawUI(DualSenseController* controller) {
     ImGui::Separator();
 
     ImGui::SliderFloat("Mouse Sens", &m_mouseSensitivity, 0.1f, 3.0f, "%.2f");
+    bool saveSettings = ImGui::IsItemDeactivatedAfterEdit();
     ImGui::SliderFloat("Pad Sens", &m_gamepadSensitivity, 0.1f, 3.0f, "%.2f");
+    saveSettings |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::SliderFloat("Stick Deadzone", &m_stickDeadzone, 0.05f, 0.4f, "%.2f");
-    ImGui::Checkbox("Invert Y Axis", &m_invertY);
+    saveSettings |= ImGui::IsItemDeactivatedAfterEdit();
+    saveSettings |= ImGui::Checkbox("Invert Y Axis", &m_invertY);
+    if (saveSettings && !SaveToFile()) std::cerr << "[InputMapping] Could not save input settings\n";
 
     ImGui::Separator();
 

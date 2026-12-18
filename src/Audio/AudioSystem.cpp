@@ -78,6 +78,7 @@ bool AudioSystem::Initialize() {
     ma_sound_group_init(&m_impl->engine, 0, NULL, &m_impl->ambienceGroup);
 
     // Apply initial bus volumes
+    m_initialized = true;
     for (size_t i = 0; i < static_cast<size_t>(AudioBus::Count); ++i) {
         SetBusVolume(static_cast<AudioBus>(i), m_busVolumes[i]);
     }
@@ -87,7 +88,6 @@ bool AudioSystem::Initialize() {
     ma_engine_listener_set_direction(&m_impl->engine, 0, 0.0f, 0.0f, 1.0f);
     ma_engine_listener_set_world_up(&m_impl->engine, 0, 0.0f, 1.0f, 0.0f);
 
-    m_initialized = true;
     std::cout << "[AudioSystem] Initialized successfully. Backend: " << GetBackendName() << std::endl;
     return true;
 }

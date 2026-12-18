@@ -10,10 +10,21 @@ int main(){
     std::error_code ec;fs::remove(file,ec);
     try{
         Create(file);current.name="Тест Project With Spaces";current.width=1600;
+        if (current.dualSense != DualSenseSettings{}) return 18;
+        current.dualSense = {true, false, true, true, 1.7f, 0.8f};
+        current.dualSense.touchpadMouse = true;
+        current.dualSense.touchpadSensitivity = 2.6f;
+        current.dualSense.stickLookSensitivity = 4.f;
+        current.dualSense.invertLookY = true;
+        current.dualSense.stickDeadzone = .15f;
+        current.dualSense.triggerDeadzone = .12f;
+        current.dualSense.bluetoothAudio = false;
+        current.dualSense.dualShockSphereSound = true;
         current.developer="Developer";current.version="2.1";current.description="Physics settings test";
         current.tuning.gravityY=-1.62f;current.tuning.physicsHz=120;current.tuning.ragdollMass=85;current.tuning.pushForce=100;
         current.Save();
         auto p=Project::Load(file);
+        if (p.dualSense != current.dualSense) return 19;
         if(p.shaderAppId.size()!=36||p.shaderAppId!=current.shaderAppId||p.shaderAppId[14]!='4')return 13;
         {auto invalid=p;invalid.shaderAppId="invalid";bool rejected=false;try{invalid.Validate();}catch(...){rejected=true;}if(!rejected)return 14;}
         if(p.name!=current.name||p.width!=1600||p.Resolve("Content/test.png")!=root/"Content/test.png")return 1;

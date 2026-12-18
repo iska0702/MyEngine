@@ -5248,7 +5248,9 @@ void Renderer::Render(float dt) {
 
     auto& rainSys = EngineRain::RainSystem::Get();
     const auto& rainSettings = rainSys.GetSettings();
-    if (rainSettings.enabled && rainSettings.surface.enabled) {
+    const auto rainView = m_camera->GetPosition();
+    if (rainSettings.enabled && rainSettings.surface.enabled &&
+        rainSettings.zone.Contains(rainView.x, rainView.z)) {
         m_constantBufferData.rainWetness = rainSettings.surface.wetnessEnabled 
             ? (rainSettings.surface.wetness * rainSettings.surface.wetnessStrength) : 0.0f;
         m_constantBufferData.rainPuddles = rainSettings.surface.puddlesEnabled 

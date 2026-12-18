@@ -49,7 +49,10 @@ float SampleCloudBody(float3 p, float time, float density) {
                  + CloudNoise(q * 4.11 + 37.1) * 0.12;
     float profile = smoothstep(0.0, 0.10, h) * (1.0 - smoothstep(0.58, 1.0, h));
     float threshold = 0.63 - coverage * 0.35 + (1.0 - profile) * 0.22;
-    return saturate((billow - threshold) * 3.4) * profile * density * 1.45;
+    float brokenClouds = saturate((billow - threshold) * 3.4);
+    float overcast = smoothstep(1.35, 2.35, density);
+    float connectedDeck = 0.65 + 0.27 * billow + 0.08 * weather;
+    return lerp(brokenClouds, connectedDeck, overcast) * profile * density * 1.45;
 }
 float SampleCloudDensity(float3 p, float time, float density) {
     float body = SampleCloudBody(p, time, density);

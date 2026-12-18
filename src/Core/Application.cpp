@@ -193,8 +193,6 @@ Application::~Application() {
     EngineInput::DualSenseController::Get().Shutdown();
 }
 
-static float s_stickLookSens = 2.5f;
-static bool s_invertLookY = false;
 
 static bool RayIntersectBox(const XMFLOAT3& rayOrig, const XMFLOAT3& rayDir,
                             const XMFLOAT3& boxPos, const XMFLOAT3& boxScale, const XMFLOAT3& boxRot,
@@ -348,6 +346,12 @@ std::string Application::CaptureScene() {
     file << "GI_INTENSITY " << m_renderer->GetSSGIIntensity() << "\n";
     file << "RTGI_QUALITY " << m_renderer->GetRTGISamples() << ' ' << m_renderer->GetRTGIBounces() << '\n';
     file << "PATH_TRACING_SAMPLES " << m_renderer->GetPathTracingSamples() << "\n";
+    file << "AUDIO_MASTER_VOLUME " << EngineAudio::AudioSystem::Get().GetMasterVolume() << '\n';
+#if defined(_WIN32)
+    file << "GRAPHICS_UPSCALER_OPTIONS " << m_renderer->GetUpscaleSharpness() << ' '
+        << m_renderer->IsDLSSGRequested() << ' ' << m_renderer->GetDLSSGMultiplier() << ' '
+        << m_renderer->IsFSRFrameGenEnabled() << ' ' << m_renderer->IsXeSSFrameGenEnabled() << '\n';
+#endif
     auto& models = m_renderer->GetModels();
     for (const auto& model : models) {
         file << "MODEL " << model.name << "\n";
@@ -439,16 +443,22 @@ std::string Application::CaptureScene() {
 
     // Save RainSystem Settings
     const auto& rainSettings = EngineRain::RainSystem::Get().GetSettings();
+    if (rainSettings.cloudDensityOverride)
+        file << "WEATHER_CLOUD_DENSITY " << *rainSettings.cloudDensityOverride << '\n';
     file << "RAIN_PRESET " << static_cast<int>(rainSettings.weather) << "\n";
     file << "RAIN_TEMPERATURE " << rainSettings.temperatureC << ' ' << rainSettings.automaticPrecipitation << '\n';
     file << "RAIN_ENABLED " << (rainSettings.enabled ? 1 : 0) << "\n";
     file << "RAIN_INTENSITY " << rainSettings.intensity << "\n";
     file << "RAIN_PARTICLES " << rainSettings.particleCount << "\n";
     file << "RAIN_AREA " << rainSettings.areaRadius << "\n";
+    const auto& zone = rainSettings.zone;
+    file << "RAIN_ZONE " << zone.enabled << ' ' << zone.center.x << ' ' << zone.center.y
+         << ' ' << zone.center.z << ' ' << zone.halfExtent << '\n';
     file << "RAIN_DROP_SPEED " << rainSettings.fallSpeed << "\n";
     file << "RAIN_DIMENSIONS " << rainSettings.dropWidth << ' ' << rainSettings.dropLength << ' ' << rainSettings.areaHeight << '\n';
     file << "RAIN_CUSTOM_PARTICLES " << rainSettings.useCustomParticleCount << '\n';
     file << "RAIN_WIND_ENABLED " << (rainSettings.wind.enabled ? 1 : 0) << "\n";
+    file << "RAIN_WIND_OBJECTS " << rainSettings.wind.movesObjects << '\n';
     file << "RAIN_WIND_STRENGTH " << rainSettings.wind.speed << "\n";
     file << "RAIN_WIND_DIR " << rainSettings.wind.direction.x << " " << rainSettings.wind.direction.y << " " << rainSettings.wind.direction.z << "\n";
     file << "RAIN_SURFACE_INTERACTION " << (rainSettings.surface.enabled ? 1 : 0) << "\n";
@@ -521,6 +531,13 @@ void Application::ApplyScene(const std::string& sceneData) {
     m_targetFps = 60;
     m_minimumRenderScale = 50;
     m_limitFrameRate = false;
+    EngineAudio::AudioSystem::Get().SetMasterVolume(1.0f);
+#if defined(_WIN32)
+    m_renderer->SetUpscaleSharpness(.5f);
+    m_renderer->SetDLSSGActive(false);
+    m_renderer->SetFSRFrameGenEnabled(false);
+    m_renderer->SetXeSSFrameGenEnabled(false);
+#endif
     if (sceneData.empty()) return;
     auto& water = EnginePhysics::WaterSimulation::Get();
     water.settings = {};
@@ -578,6 +595,20 @@ void Application::ApplyScene(const std::string& sceneData) {
         else if (tag == "RAIN_INTENSITY") iss >> EngineRain::RainSystem::Get().GetSettings().intensity;
         else if (tag == "RAIN_PARTICLES") iss >> EngineRain::RainSystem::Get().GetSettings().particleCount;
         else if (tag == "RAIN_AREA") iss >> EngineRain::RainSystem::Get().GetSettings().areaRadius;
+        else if (tag == "WEATHER_CLOUD_DENSITY") {
+            float density;
+            if (iss >> density && std::isfinite(density))
+                EngineRain::RainSystem::Get().GetSettings().cloudDensityOverride = std::clamp(density, 0.f, 4.f);
+        }
+        else if (tag == "RAIN_ZONE") {
+            EngineRain::PrecipitationZone zone;
+            if (iss >> zone.enabled >> zone.center.x >> zone.center.y >> zone.center.z >> zone.halfExtent &&
+                std::isfinite(zone.center.x) && std::isfinite(zone.center.y) && std::isfinite(zone.center.z) &&
+                std::isfinite(zone.halfExtent)) {
+                zone.halfExtent = std::clamp(zone.halfExtent, 2.f, 200.f);
+                EngineRain::RainSystem::Get().GetSettings().zone = zone;
+            }
+        }
         else if (tag == "RAIN_DROP_SPEED") iss >> EngineRain::RainSystem::Get().GetSettings().fallSpeed;
         else if (tag == "RAIN_DIMENSIONS") {
             float width, length, height;
@@ -590,6 +621,7 @@ void Application::ApplyScene(const std::string& sceneData) {
         }
         else if (tag == "RAIN_CUSTOM_PARTICLES") iss >> sceneWeather.GetSettings().useCustomParticleCount;
         else if (tag == "RAIN_WIND_ENABLED") { int val; iss >> val; EngineRain::RainSystem::Get().GetSettings().wind.enabled = (val != 0); }
+        else if (tag == "RAIN_WIND_OBJECTS") iss >> EngineRain::RainSystem::Get().GetSettings().wind.movesObjects;
         else if (tag == "RAIN_WIND_STRENGTH") iss >> EngineRain::RainSystem::Get().GetSettings().wind.speed;
         else if (tag == "RAIN_WIND_DIR") iss >> EngineRain::RainSystem::Get().GetSettings().wind.direction.x >> EngineRain::RainSystem::Get().GetSettings().wind.direction.y >> EngineRain::RainSystem::Get().GetSettings().wind.direction.z;
         else if (tag == "RAIN_SURFACE_INTERACTION") { int val; iss >> val; EngineRain::RainSystem::Get().GetSettings().surface.enabled = (val != 0); }
@@ -625,6 +657,27 @@ void Application::ApplyScene(const std::string& sceneData) {
                     m_limitFrameRate = limit;
                 }
             }
+            continue;
+        }
+#if defined(_WIN32)
+        if (tag == "GRAPHICS_UPSCALER_OPTIONS") {
+            float sharpness;
+            bool dlss, fsr, xess;
+            int multiplier;
+            if (iss >> sharpness >> dlss >> multiplier >> fsr >> xess && std::isfinite(sharpness)) {
+                m_renderer->SetUpscaleSharpness(std::clamp(sharpness, 0.f, 1.f));
+                m_renderer->SetDLSSGMultiplier(multiplier);
+                m_renderer->SetDLSSGActive(dlss);
+                m_renderer->SetFSRFrameGenEnabled(!dlss && fsr);
+                m_renderer->SetXeSSFrameGenEnabled(!dlss && !fsr && xess);
+            }
+            continue;
+        }
+#endif
+        if (tag == "AUDIO_MASTER_VOLUME") {
+            float volume;
+            if (iss >> volume && std::isfinite(volume))
+                EngineAudio::AudioSystem::Get().SetMasterVolume(std::clamp(volume, 0.f, 2.f));
             continue;
         }
         if (tag == "GRAPHICS_FEATURES") {
@@ -858,6 +911,10 @@ void Application::AddVehicleToProject(){
 }
 #include "EditorWorkflowChecks.inl"
 
+#if defined(_WIN32) && defined(ENGINE_RELEASE)
+extern "C" __declspec(dllexport) void IdkProjectControllerSettings2() {}
+#endif
+
 bool Application::Initialize() {
     m_gameplay=std::make_unique<EngineScene::GameplayRuntime>();
     LOG("App::Init DualSense controller (PS5 HID)");
@@ -867,7 +924,7 @@ bool Application::Initialize() {
     EngineInput::DualShockController::Get().Initialize();
 
     LOG("App::Init DualSense audio (WASAPI & Bluetooth Speaker)");
-    EngineAudio::DualSenseAudioSystem::Get().Initialize();
+    EngineAudio::DualSenseAudioSystem::Get().Initialize(false);
 
 #if defined(ENGINE_PLATFORM_EPIC)
     LOG("App::Init Epic Games Online Services (EOS) SDK v1.19.1.2");
@@ -931,6 +988,7 @@ bool Application::Initialize() {
 
     LOG("App::Init loads scene");
     auto starterModels = m_renderer->GetModels();
+    if (EngineProject::active) m_renderer->SetFOV(EngineProject::current.tuning.fov);
     LoadScene();
     if (!m_loadedCleanWorld) {
         // One-time migration of the old demo world. Subsequent editor additions
@@ -978,7 +1036,6 @@ bool Application::Initialize() {
         auto& physics=EnginePhysics::PhysicsSystem::Get();physics.SetGravity({t.gravityX,t.gravityY,t.gravityZ});physics.ConfigureSimulation(t.physicsHz,(int)t.maxSubSteps);
         auto& player=EnginePhysics::CharacterController::Get().GetConfig();
         player.walkSpeed=t.walkSpeed;player.runSpeed=t.runSpeed;player.crouchSpeed=t.crouchSpeed;player.jumpForce=t.jumpSpeed;player.pushForce=t.pushForce;player.gravity=t.playerGravity;
-        m_renderer->SetFOV(t.fov);
     }
     LOG("App::Init Level & Map System (.level)");
     EngineLevel::LevelSystem::Get().Initialize();
@@ -1302,9 +1359,34 @@ int Application::Run() {
             // Update DualSense & DualShock 4 Controllers
             auto& dualSense = EngineInput::DualSenseController::Get();
             dualSense.Update(dt);
-            static bool sphereTriggerFeedback = false;
-            static bool dualShockSphereSound = false;
-            static std::wstring dualShockAudioEndpoint;
+            const auto& controllerSettings = EngineProject::current.dualSense;
+            static auto previousControllerSettings = EngineProject::DualSenseSettings{};
+            auto& controllerAudio = EngineAudio::DualSenseAudioSystem::Get();
+            if (controllerSettings != previousControllerSettings) {
+                if (controllerSettings.gyro != previousControllerSettings.gyro)
+                    dualSense.SetGyroAimingEnabled(controllerSettings.gyro);
+                dualSense.SetGyroSensitivity(controllerSettings.yawSensitivity, controllerSettings.pitchSensitivity);
+                dualSense.SetTouchpadAsMouse(controllerSettings.touchpadMouse);
+                dualSense.SetTouchpadSensitivity(controllerSettings.touchpadSensitivity);
+                dualSense.SetDeadzone(controllerSettings.stickDeadzone, controllerSettings.triggerDeadzone);
+                controllerAudio.SetBluetoothAudioEnabled(controllerSettings.bluetoothAudio);
+                if (previousControllerSettings.sphereR2 && !controllerSettings.sphereR2)
+                    dualSense.StopTriggerVibration(false, true);
+                if (previousControllerSettings.sphereSound && !controllerSettings.sphereSound) {
+                    controllerAudio.StopAllSounds();
+                    controllerAudio.ClosePlaybackDevice();
+                    dualSense.SetSpeakerVolume(0);
+                }
+                previousControllerSettings = controllerSettings;
+            }
+            static std::wstring dualShockAudioEndpoint = [] {
+                if (!EngineProject::active) return std::wstring{};
+                std::ifstream input(EngineProject::current.Resolve("Saved/ControllerAudioEndpoint.txt"));
+                std::string id;
+                if (std::getline(input, id) && id.size() <= 4096)
+                    return EngineProject::Path(id).wstring();
+                return std::wstring{};
+            }();
 
             auto& dualShock = EngineInput::DualShockController::Get();
             dualShock.Update(dt);
@@ -1312,49 +1394,18 @@ int Application::Run() {
             // Update Action-Based Input Mapping System (Unified Keyboard/Mouse + DualSense/DualShock)
             EngineInput::InputMapping::Get().Update(dt, m_window.get(), &dualSense, &dualShock);
 
-            // Auto-detect DualSense audio endpoint (physical USB audio):
+            // Open the controller speaker only when the project opts in.
             static float s_audioHotplugTimer = 0.0f;
             s_audioHotplugTimer += dt;
             if (s_audioHotplugTimer >= 1.0f) {
                 s_audioHotplugTimer = 0.0f;
-                auto& audioSys = EngineAudio::DualSenseAudioSystem::Get();
                 const bool wirelessDualSense = dualSense.IsConnected() &&
                     dualSense.GetPhysicalConnectionType() == EngineInput::DualSenseConnection::Bluetooth;
-                if (audioSys.IsBluetoothSpeakerSelected() &&
-                    (!wirelessDualSense || !audioSys.IsBluetoothAudioEnabled() || !audioSys.IsDeviceOpen())) {
-                    audioSys.SelectDefaultDevice();
-                }
-                if (dualSense.IsConnected() && !audioSys.IsBluetoothSpeakerSelected()) {
-                    audioSys.RefreshAudioDevices();
-                    const auto& devs = audioSys.GetAudioDevices();
-                    int dsIndex = -1;
-                    for (size_t i = 0; i < devs.size(); ++i) {
-                        if (devs[i].isDualSense) {
-                            dsIndex = static_cast<int>(i);
-                            break;
-                        }
-                    }
-
-                    if (dsIndex >= 0) {
-                        // DualSense physical USB audio device is present!
-                        if (!audioSys.IsDualSenseDevice() || !audioSys.IsDeviceOpen()) {
-                            audioSys.SetSelectedDevice(dsIndex);
-                        }
-                    } else {
-                        // DualSense connected via Bluetooth (standard Bluetooth audio endpoint or system default).
-                        // If previous DualSense device disappeared or audio is closed, switch to default
-                        if (audioSys.IsDualSenseDevice() || !audioSys.IsDeviceOpen()) {
-                            if (audioSys.IsBluetoothAudioEnabled()) {
-                                audioSys.SelectBluetoothDevice();
-                            } else {
-                                audioSys.SelectDefaultDevice();
-                            }
-                        }
-                    }
-                } else if (!audioSys.IsDeviceOpen()) {
-                    static bool s_triedDefaultAudio = false;
-                    if (!s_triedDefaultAudio) { s_triedDefaultAudio = true; audioSys.SelectDefaultDevice(); }
-                }
+                if (controllerAudio.IsBluetoothSpeakerSelected() &&
+                    (!wirelessDualSense || !controllerAudio.IsBluetoothAudioEnabled() || !controllerAudio.IsDeviceOpen()))
+                    controllerAudio.ClosePlaybackDevice();
+                if (controllerSettings.sphereSound && dualSense.IsConnected() && !dualSense.IsDualShock4())
+                    controllerAudio.SelectControllerSpeaker();
             }
 
             // Update Platform Online Services (Callbacks, Rich Presence, Overlay)
@@ -1555,16 +1606,21 @@ int Application::Run() {
                 rainSys.Update(dt, m_camera->GetPosition(), colBoxes);
             const auto& rainSettings = rainSys.GetSettings();
             const bool snowing = rainSettings.weather == EngineRain::WeatherPreset::Snow;
+            const float rainIntensity = rainSettings.enabled && !snowing ? rainSettings.intensity : 0.f;
+            const auto rainCamera = m_camera->GetPosition();
             if (rainSettings.enabled || rainSettings.weather != EngineRain::WeatherPreset::Clear || rainSys.GetWeatherSystem().IsClearing()) {
                 const auto& weather = rainSys.GetWeatherSystem();
-                m_renderer->SetCloudDensity(weather.GetCloudDensity());
+                const float overcast = 2.35f * std::clamp(rainIntensity / .25f, 0.f, 1.f);
+                m_renderer->SetCloudDensity((std::max)(weather.GetCloudDensity(), overcast));
                 m_renderer->SetVolumetricFogDensity(weather.GetFogDensity());
                 m_renderer->SetVolumetricFogEnabled(true);
                 m_renderer->SetSkyColor(weather.GetSkyColor());
                 m_renderer->SetLightColor(weather.GetLightColor());
                 m_renderer->SetSunElevation(weather.GetSunElevation());
             }
-            m_renderer->SetRainIntensity(rainSettings.enabled && !snowing ? rainSettings.intensity : 0.f);
+            if (rainSettings.cloudDensityOverride)
+                m_renderer->SetCloudDensity(*rainSettings.cloudDensityOverride);
+            m_renderer->SetRainIntensity(rainSettings.zone.Contains(rainCamera.x, rainCamera.z) ? rainIntensity : 0.f);
             // One real second advances one in-game minute. Use unclamped wall time.
             bool editorTimePaused = false;
 #ifndef ENGINE_RELEASE
@@ -1769,14 +1825,14 @@ int Application::Run() {
                         projectile == EnginePhysics::ShapeType::Sphere ? "sphere" : "projectile");
 #endif
                     if (projectile == EnginePhysics::ShapeType::Sphere && dualSense.IsConnected() && !dualSense.IsDualShock4()) {
-                        if (sphereTriggerFeedback && dualSense.HasNativeOutput())
+                        if (controllerSettings.sphereR2 && dualSense.HasNativeOutput())
                             dualSense.PlayTriggerVibration(false, true, 5, 45, 0.18f);
                         auto& speaker = EngineAudio::DualSenseAudioSystem::Get();
-                        if (speaker.IsGameplaySoundsEnabled() && speaker.IsDualSenseDevice() && speaker.IsDeviceOpen())
+                        if (controllerSettings.sphereSound && speaker.IsDualSenseDevice() && speaker.IsDeviceOpen())
                             speaker.PlayShootSound(1.0f);
                     } else if (projectile && dualShock.IsConnected()) {
                         if (!dualSense.IsConnected()) dualShock.PlayRumble(0.75f, 0.4f, 0.12f);
-                        if (projectile == EnginePhysics::ShapeType::Sphere && dualShockSphereSound) {
+                        if (projectile == EnginePhysics::ShapeType::Sphere && controllerSettings.dualShockSphereSound) {
                             if (dualShock.GetConnectionType() == EngineInput::DualShockConnection::Bluetooth) {
                                 dualShock.PlayBluetoothSphereSound();
                             } else if (dualShock.GetConnectionType() == EngineInput::DualShockConnection::USB) {
@@ -1886,9 +1942,9 @@ int Application::Run() {
                 }
 
                 if (std::abs(padRX) > 0.001f || std::abs(padRY) > 0.001f) {
-                    float pitchSign = s_invertLookY ? -1.0f : 1.0f;
-                    m_camera->AddYaw(padRX * s_stickLookSens * dt);
-                    m_camera->AddPitch(padRY * pitchSign * s_stickLookSens * dt);
+                    float pitchSign = controllerSettings.invertLookY ? -1.0f : 1.0f;
+                    m_camera->AddYaw(padRX * controllerSettings.stickLookSensitivity * dt);
+                    m_camera->AddPitch(padRY * pitchSign * controllerSettings.stickLookSensitivity * dt);
                 }
 
                 const bool dualShockAiming = dualShock.GetLeftTrigger() > 0.25f;
@@ -1896,16 +1952,16 @@ int Application::Run() {
                     const auto& motion = dualSense.GetMotion();
                     if (std::abs(motion.gyroYaw) > 0.05f || std::abs(motion.gyroPitch) > 0.05f) {
                         float gyroFactor = 0.015f * dt;
-                        float pitchSign = s_invertLookY ? -1.0f : 1.0f;
-                        // DualSense sensor yaw has the opposite sign to camera yaw.
-                        m_camera->AddYaw(-motion.gyroYaw * gyroFactor * dualSense.GetGyroYawSensitivity());
+                        float pitchSign = controllerSettings.invertLookY ? -1.0f : 1.0f;
+                        const float yawSign = controllerSettings.invertYaw ? -1.0f : 1.0f;
+                        m_camera->AddYaw(motion.gyroYaw * yawSign * gyroFactor * dualSense.GetGyroYawSensitivity());
                         m_camera->AddPitch(motion.gyroPitch * pitchSign * gyroFactor * dualSense.GetGyroPitchSensitivity());
                     }
                 } else if (dualShock.IsConnected() && (dualShock.IsGyroAimingEnabled() || dualShockAiming)) {
                     const auto& motion = dualShock.GetMotion();
                     if (std::abs(motion.gyroYaw) > 0.05f || std::abs(motion.gyroPitch) > 0.05f) {
                         float gyroFactor = 0.015f * dt;
-                        float pitchSign = s_invertLookY ? -1.0f : 1.0f;
+                        float pitchSign = controllerSettings.invertLookY ? -1.0f : 1.0f;
                         m_camera->AddYaw(motion.gyroYaw * gyroFactor * dualShock.GetGyroYawSensitivity());
                         m_camera->AddPitch(motion.gyroPitch * pitchSign * gyroFactor * dualShock.GetGyroPitchSensitivity());
                     }
@@ -1934,8 +1990,8 @@ int Application::Run() {
                 if (m_window->IsKeyDown('I')) kbPitch += 1.0f; // RightStickUp in shadPS4
                 if (m_window->IsKeyDown('K')) kbPitch -= 1.0f; // RightStickDown in shadPS4
                 if (kbYaw != 0.0f || kbPitch != 0.0f) {
-                    m_camera->AddYaw(kbYaw * s_stickLookSens * dt);
-                    m_camera->AddPitch(kbPitch * s_stickLookSens * dt);
+                    m_camera->AddYaw(kbYaw * controllerSettings.stickLookSensitivity * dt);
+                    m_camera->AddPitch(kbPitch * controllerSettings.stickLookSensitivity * dt);
                 }
             }
 
@@ -1969,7 +2025,7 @@ int Application::Run() {
             UpdateWaterSurface(*m_renderer);
             static RainCatchmentSurface rainCatchment;
             rainCatchment.Update(*m_renderer, EnginePhysics::PhysicsSystem::Get(), realFrameTime,
-                rainSettings.enabled && !snowing ? rainSettings.intensity : 0.f);
+                rainIntensity, rainSettings.zone);
 #endif
 
             // Update XPBD Cloth Physics System
@@ -3747,6 +3803,7 @@ int Application::Run() {
                     ImGui::Separator();
                     ImGui::Text("Cloud Parameters");
                     if (ImGui::SliderFloat("Cloud Density", &m_renderer->GetCloudDensity(), 0.0f, 2.0f)) {
+                        EngineRain::RainSystem::Get().GetSettings().cloudDensityOverride = m_renderer->GetCloudDensity();
                         sceneDirty = true;
                     }
 #if defined(_WIN32)
@@ -4154,6 +4211,8 @@ int Application::Run() {
                                 float clouds = m_renderer->GetCloudDensity();
                                 if (ImGui::SliderFloat("Volumetric Clouds", &clouds, 0.0f, 3.0f, "%.2f")) {
                                     m_renderer->SetCloudDensity(clouds);
+                                    EngineRain::RainSystem::Get().GetSettings().cloudDensityOverride = clouds;
+                                    sceneDirty = true;
                                 }
                                 ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.4f, 1.0f), "Cloud Shadows: Full (Rasterization & RTX Active)");
 
@@ -4511,6 +4570,25 @@ int Application::Run() {
                         sceneDirty |= ImGui::SliderFloat("Air temperature (C)", &settings.temperatureC,
                             -80.f, 60.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
                         sceneDirty |= ImGui::Checkbox("Automatic precipitation type", &settings.automaticPrecipitation);
+                        bool automaticClouds = !settings.cloudDensityOverride.has_value();
+                        if (ImGui::Checkbox("Automatic cloud density", &automaticClouds)) {
+                            if (automaticClouds) {
+                                settings.cloudDensityOverride.reset();
+                                m_renderer->SetCloudDensity(rainSys.GetWeatherSystem().GetCloudDensity());
+                            } else {
+                                settings.cloudDensityOverride = std::clamp(m_renderer->GetCloudDensity(), 0.f, 4.f);
+                            }
+                            sceneDirty = true;
+                        }
+                        float cloudDensity = settings.cloudDensityOverride.value_or(m_renderer->GetCloudDensity());
+                        ImGui::BeginDisabled(automaticClouds);
+                        if (ImGui::SliderFloat("Cloud density", &cloudDensity, 0.f, 4.f, "%.2f",
+                                               ImGuiSliderFlags_AlwaysClamp)) {
+                            settings.cloudDensityOverride = cloudDensity;
+                            m_renderer->SetCloudDensity(cloudDensity);
+                            sceneDirty = true;
+                        }
+                        ImGui::EndDisabled();
 
                         // 1. Main Controls
                         ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "%s", snowPreset ? "Snow" : "Rain");
@@ -4523,18 +4601,36 @@ int Application::Run() {
                             sceneDirty = true;
                         }
                         sceneDirty |= ImGui::SliderFloat("Precipitation radius", &settings.areaRadius, 10.0f, 200.0f, "%.1f m");
+                        sceneDirty |= ImGui::Checkbox("Fixed precipitation zone", &settings.zone.enabled);
+                        if (settings.zone.enabled) {
+                            sceneDirty |= ImGui::DragFloat3("Zone center (world)", &settings.zone.center.x, .25f);
+                            sceneDirty |= ImGui::SliderFloat("Zone half-width", &settings.zone.halfExtent, 2.f, 200.f, "%.1f m");
+                            if (ImGui::Button("Center zone at camera")) {
+                                settings.zone.center = m_camera->GetPosition();
+                                settings.zone.center.y -= 1.6f;
+#if defined(_WIN32)
+                                EnginePhysics::RaycastHitInfo ground;
+                                if (EnginePhysics::PhysicsSystem::Get().Raycast(m_camera->GetPosition(),
+                                        {0.f, -1.f, 0.f}, 500.f, ground) && ground.hasHit)
+                                    settings.zone.center.y = ground.position.y;
+#endif
+                                sceneDirty = true;
+                            }
+                        }
                         sceneDirty |= ImGui::SliderFloat("Fall speed", &settings.fallSpeed, snowPreset ? .2f : 1.f,
                             snowPreset ? 8.f : 100.f, "%.1f m/s");
 
                         // 2. Wind Section
                         ImGui::Spacing();
                         ImGui::SeparatorText("Wind");
-                        ImGui::Checkbox("Enable Wind", &settings.wind.enabled);
+                        sceneDirty |= ImGui::Checkbox("Enable Wind", &settings.wind.enabled);
                         if (settings.wind.enabled) {
-                            ImGui::SliderFloat("Wind Strength", &settings.wind.speed, 0.0f, 50.0f, "%.1f");
-                            float wDir[3] = { settings.wind.direction.x, settings.wind.direction.y, settings.wind.direction.z };
-                            if (ImGui::DragFloat3("Wind Direction", wDir, 0.02f, -1.0f, 1.0f, "%.2f")) {
-                                settings.wind.direction = XMFLOAT3(wDir[0], wDir[1], wDir[2]);
+                            sceneDirty |= ImGui::Checkbox("Move physics objects", &settings.wind.movesObjects);
+                            sceneDirty |= ImGui::SliderFloat("Wind speed", &settings.wind.speed, 0.0f, 50.0f, "%.1f m/s");
+                            float wDir[2] = { settings.wind.direction.x, settings.wind.direction.z };
+                            if (ImGui::DragFloat2("Wind direction X/Z", wDir, 0.02f, -1.0f, 1.0f, "%.2f")) {
+                                settings.wind.direction = XMFLOAT3(wDir[0], 0.f, wDir[1]);
+                                sceneDirty = true;
                             }
                         }
 
@@ -5398,32 +5494,24 @@ int Application::Run() {
                             // Tab 5: Touchpad & Gyro Aiming Studio
                             // ----------------------------------------------------
                             if (ImGui::BeginTabItem("Touchpad & Gyro")) {
-                                ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "Touchpad as Mouse (Trackpad):");
-                                bool touchMouse = dualSense.IsTouchpadAsMouse();
-                                if (ImGui::Checkbox("Enable Touchpad as Mouse Cursor (Windows Trackpad)", &touchMouse)) {
-                                    dualSense.SetTouchpadAsMouse(touchMouse);
-                                }
-                                float touchSens = dualSense.GetTouchpadSensitivity();
-                                if (ImGui::SliderFloat("Trackpad Sensitivity", &touchSens, 0.2f, 3.0f, "%.2fx")) {
-                                    dualSense.SetTouchpadSensitivity(touchSens);
-                                }
-                                ImGui::TextDisabled("Slide your finger across the DualSense touchpad to steer mouse. Click touchpad to left-click.");
-
-                                ImGui::Spacing();
-                                ImGui::SeparatorText("Physics Sphere Feedback");
                                 auto& sphereSpeaker = EngineAudio::DualSenseAudioSystem::Get();
-                                bool sphereSound = sphereSpeaker.IsGameplaySoundsEnabled();
-                                if (ImGui::Checkbox("Physics sphere sound", &sphereSound)) {
-                                    sphereSpeaker.SetGameplaySoundsEnabled(sphereSound);
-                                    if (sphereSound) sphereSpeaker.SelectControllerSpeaker();
+#if defined(_WIN32) && defined(ENGINE_EDITOR)
+                                ImGui::SeparatorText("DualSense Project Defaults");
+                                static std::string controllerSaveError;
+                                if (EngineProject::DrawDualSenseProjectControls(EngineProject::current.dualSense)) {
+                                    try {
+                                        EngineProject::current.Save();
+                                        controllerSaveError.clear();
+                                    } catch (const std::exception& error) {
+                                        controllerSaveError = error.what();
+                                    }
                                 }
-                                if (ImGui::Checkbox("Physics sphere R2 feedback", &sphereTriggerFeedback) && !sphereTriggerFeedback)
-                                    dualSense.StopTriggerVibration(false, true);
-                                ImGui::Checkbox("DualShock 4 physics sphere sound", &dualShockSphereSound);
-                                if (dualShockSphereSound &&
+                                if (!controllerSaveError.empty()) ImGui::TextWrapped("%s", controllerSaveError.c_str());
+#endif
+                                if (controllerSettings.dualShockSphereSound &&
                                     dualShock.GetConnectionType() == EngineInput::DualShockConnection::Bluetooth) {
                                     ImGui::TextDisabled("Output: built-in speaker over Bluetooth");
-                                } else if (dualShockSphereSound) {
+                                } else if (controllerSettings.dualShockSphereSound) {
                                     const auto& outputs = sphereSpeaker.GetAudioDevices();
                                     const auto chosen = std::find_if(outputs.begin(), outputs.end(),
                                         [&](const auto& device) { return device.id == dualShockAudioEndpoint; });
@@ -5431,8 +5519,13 @@ int Application::Run() {
                                     if (ImGui::BeginCombo("DualShock 4 audio endpoint", label)) {
                                         for (size_t i = 0; i < outputs.size(); ++i) {
                                             ImGui::PushID(static_cast<int>(i));
-                                            if (ImGui::Selectable(outputs[i].name.c_str(), outputs[i].id == dualShockAudioEndpoint))
+                                            if (ImGui::Selectable(outputs[i].name.c_str(), outputs[i].id == dualShockAudioEndpoint)) {
                                                 dualShockAudioEndpoint = outputs[i].id;
+                                                const auto endpoint = EngineProject::current.Resolve("Saved/ControllerAudioEndpoint.txt");
+                                                std::ofstream choice(endpoint);
+                                                if (!(choice << EngineProject::Utf8(std::filesystem::path(dualShockAudioEndpoint))))
+                                                    std::cerr << "Could not save the controller playback device\n";
+                                            }
                                             ImGui::PopID();
                                         }
                                         ImGui::EndCombo();
@@ -5441,20 +5534,6 @@ int Application::Run() {
                                 }
 
                                 ImGui::SeparatorText("Gyro Motion Aiming (DualSense 6-Axis IMU)");
-                                bool gyroAim = dualSense.IsGyroAimingEnabled();
-                                if (ImGui::Checkbox("Enable Gyro Aiming", &gyroAim)) {
-                                    dualSense.SetGyroAimingEnabled(gyroAim);
-                                }
-
-                                float gyroYaw = dualSense.GetGyroYawSensitivity();
-                                float gyroPitch = dualSense.GetGyroPitchSensitivity();
-                                if (ImGui::SliderFloat("Gyro Yaw Sensitivity", &gyroYaw, 0.1f, 5.0f, "%.2fx")) {
-                                    dualSense.SetGyroSensitivity(gyroYaw, gyroPitch);
-                                }
-                                if (ImGui::SliderFloat("Gyro Pitch Sensitivity", &gyroPitch, 0.1f, 5.0f, "%.2fx")) {
-                                    dualSense.SetGyroSensitivity(gyroYaw, gyroPitch);
-                                }
-
                                 const auto& motion = dualSense.GetMotion();
                                 ImGui::Text("Gyro: Yaw = %+.1f deg/s | Pitch = %+.1f deg/s | Roll = %+.1f deg/s", motion.gyroYaw, motion.gyroPitch, motion.gyroRoll);
                                 ImGui::Text("Accel: X = %+.2fG | Y = %+.2fG | Z = %+.2fG", motion.accelX, motion.accelY, motion.accelZ);
@@ -5463,21 +5542,6 @@ int Application::Run() {
                                 }
 
                                 ImGui::Spacing();
-                                ImGui::SeparatorText("Camera Look Sensitivity & Direction");
-                                ImGui::SliderFloat("Stick Look Sensitivity", &s_stickLookSens, 0.5f, 8.0f, "%.1fx");
-                                ImGui::Checkbox("Invert Y-Axis (Flight Style)", &s_invertLookY);
-
-                                ImGui::Spacing();
-                                ImGui::SeparatorText("Stick & Trigger Deadzones");
-                                float stickDeadzone = dualSense.GetStickDeadzone();
-                                float trigDeadzone = dualSense.GetTriggerDeadzone();
-                                if (ImGui::SliderFloat("Stick Deadzone", &stickDeadzone, 0.01f, 0.40f, "%.2f")) {
-                                    dualSense.SetDeadzone(stickDeadzone, trigDeadzone);
-                                }
-                                if (ImGui::SliderFloat("Trigger Deadzone", &trigDeadzone, 0.01f, 0.30f, "%.2f")) {
-                                    dualSense.SetDeadzone(stickDeadzone, trigDeadzone);
-                                }
-
                                 ImGui::EndTabItem();
                             }
 
@@ -5487,11 +5551,6 @@ int Application::Run() {
                             if (ImGui::BeginTabItem("Speaker & Bluetooth Audio")) {
                                 auto& audioSys = EngineAudio::DualSenseAudioSystem::Get();
 
-                                // ---- Bluetooth Audio Global Enable ----
-                                bool btEnabled = audioSys.IsBluetoothAudioEnabled();
-                                if (ImGui::Checkbox("Enable Bluetooth Audio Mode", &btEnabled)) {
-                                    audioSys.SetBluetoothAudioEnabled(btEnabled);
-                                }
                                 if (ImGui::Button("Use DualSense built-in speaker")) {
                                     if (!audioSys.SelectControllerSpeaker())
                                         ImGui::OpenPopup("DualSense speaker unavailable");
@@ -6325,7 +6384,11 @@ int Application::Run() {
                             XMFLOAT3 sunCol = m_renderer->GetLightColor();
                             if (ImGui::ColorEdit3("Sunlight Color", &sunCol.x)) m_renderer->SetLightColor(sunCol);
                             float clouds = m_renderer->GetCloudDensity();
-                            if (ImGui::SliderFloat("Volumetric Clouds", &clouds, 0.0f, 3.0f, "%.2f")) m_renderer->SetCloudDensity(clouds);
+                            if (ImGui::SliderFloat("Volumetric Clouds", &clouds, 0.0f, 3.0f, "%.2f")) {
+                                m_renderer->SetCloudDensity(clouds);
+                                EngineRain::RainSystem::Get().GetSettings().cloudDensityOverride = clouds;
+                                sceneDirty = true;
+                            }
 
                             ImGui::SeparatorText("Weather & Rain Presets");
                             if (ImGui::Button("Clear Sky")) EngineDebug::DebugConsole::Get().Execute("weather clear");
@@ -6376,7 +6439,10 @@ int Application::Run() {
                             ImGui::SeparatorText("3D Spatial Audio & Procedural Synthesizer");
                             auto& aud = EngineAudio::AudioSystem::Get();
                             float masterVol = aud.GetMasterVolume();
-                            if (ImGui::SliderFloat("Master Volume", &masterVol, 0.0f, 2.0f, "%.2f")) aud.SetMasterVolume(masterVol);
+                            if (ImGui::SliderFloat("Master Volume", &masterVol, 0.0f, 2.0f, "%.2f")) {
+                                aud.SetMasterVolume(masterVol);
+                                sceneDirty = true;
+                            }
                             if (ImGui::Button("Synth Beep (520Hz)")) aud.PlayProceduralBeep(520.0f, 0.22f, 0.6f);
                             ImGui::SameLine();
                             if (ImGui::Button("Synth Coin")) aud.PlayProceduralCoin(0.65f);
@@ -6481,7 +6547,9 @@ int Application::Run() {
 #endif
 
                 // 11. Viewport 3D Debug Overlays (Visible in BOTH Editor and In-Game modes)
-                if (s_debugShowObjectLabels || s_debugShowWorldGrid || s_debugShowCrosshairRay || s_debugShowSunWindVectors) {
+                const auto& rainZone = EngineRain::RainSystem::Get().GetSettings().zone;
+                const bool showRainZone = showEditorUI && showRainWindow && rainZone.enabled;
+                if (showRainZone || s_debugShowObjectLabels || s_debugShowWorldGrid || s_debugShowCrosshairRay || s_debugShowSunWindVectors) {
                     const auto& models = m_renderer->GetModels();
                     const auto& dynModels = m_renderer->GetDynamicModels();
                     ImDrawList* fgDraw = ImGui::GetForegroundDrawList();
@@ -6497,6 +6565,14 @@ int Application::Run() {
                             ImVec2((XMVectorGetX(b) * 0.5f + 0.5f) * m_width, (-XMVectorGetY(b) * 0.5f + 0.5f) * m_height),
                             col, thickness);
                     };
+                    if (showRainZone) {
+                        const auto& c = rainZone.center;
+                        const float r = rainZone.halfExtent;
+                        const XMFLOAT3 corners[] = {{c.x-r,c.y+.04f,c.z-r}, {c.x+r,c.y+.04f,c.z-r},
+                            {c.x+r,c.y+.04f,c.z+r}, {c.x-r,c.y+.04f,c.z+r}};
+                        for (int i = 0; i < 4; ++i)
+                            projectLine(corners[i], corners[(i + 1) % 4], IM_COL32(55, 190, 255, 240), 2.f);
+                    }
                     auto projectPoint = [&](const XMFLOAT3& pt, ImVec2& outScreen) -> bool {
                         XMVECTOR v = XMVector4Transform(XMVectorSet(pt.x, pt.y, pt.z, 1.0f), vp);
                         if (XMVectorGetW(v) <= 0.1f) return false;

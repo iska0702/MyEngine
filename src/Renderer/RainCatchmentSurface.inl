@@ -1,7 +1,8 @@
 namespace {
 class RainCatchmentSurface {
 public:
-    void Update(Renderer& renderer, EnginePhysics::PhysicsSystem& physics, double seconds, float rainIntensity) {
+    void Update(Renderer& renderer, EnginePhysics::PhysicsSystem& physics, double seconds, float rainIntensity,
+                const EngineRain::PrecipitationZone& zone) {
         auto& water = EnginePhysics::WaterSimulation::Get();
         const auto& settings = water.settings;
         const std::array layout{settings.catchX, settings.catchZ, settings.catchTop, settings.catchWidth};
@@ -40,7 +41,13 @@ public:
         pendingTime += seconds;
         rainIntegral += seconds * settings.rainRate * (std::clamp)(rainIntensity, 0.f, 1.f);
         if (pendingTime < 1.0) return;
-        catchment.Advance(pendingTime, static_cast<float>(rainIntegral / pendingTime), settings.evaporationRate);
+        std::array<bool, count> rainMask{};
+        if (zone.enabled) for (int i = 0; i < count; ++i) {
+            rainMask[i] = zone.Contains(left + (i % grid + .5f) * step,
+                                       startZ + (i / grid + .5f) * step);
+        }
+        catchment.Advance(pendingTime, static_cast<float>(rainIntegral / pendingTime),
+                          settings.evaporationRate, zone.enabled ? &rainMask : nullptr);
         pendingTime = rainIntegral = 0;
 
         vertices.clear();

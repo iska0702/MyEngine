@@ -196,6 +196,12 @@ void ProjectBuilder::Run(fs::path projectFile,std::string platform){
             if(CopyHash(Child(runtime.root,name),destination,checkpoint)!=hash)throw std::runtime_error("Installed runtime file failed SHA-256 verification: "+name);
             {std::lock_guard<std::mutex> guard(state->mutex);state->snapshot.progress=.05f+.25f*float(++copied)/float(runtime.files.size());}
         }
+        const auto executable = stage/"Idontknow.exe";
+        const auto runtimeImage = LoadLibraryExW(executable.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
+        const bool hasControllerSettings = runtimeImage && GetProcAddress(runtimeImage, "IdkProjectControllerSettings2");
+        if (runtimeImage) FreeLibrary(runtimeImage);
+        if (!hasControllerSettings)
+            throw std::runtime_error("Installed game runtime is outdated. Rebuild the runtime for " + project.platform + " to use the project DualSense defaults.");
         phase("Compiling project C++ scripts", .30f);
         if (EngineScript::Native::Compile(EngineScript::Native::SourceDirectory(project), project.Resolve("Saved/NativeScripts/Package"),
                 Child(stage, EngineScript::Native::RuntimeModule), checkpoint) &&

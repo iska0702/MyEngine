@@ -1,6 +1,8 @@
 #pragma once
 #include <DirectXMath.h>
 #include <string>
+#include <cmath>
+#include <optional>
 
 namespace EngineRain {
 
@@ -24,10 +26,22 @@ enum class WeatherPreset {
 
 struct WindSettings {
     bool enabled = true;
+    bool movesObjects = true;
     XMFLOAT3 direction = { 0.2f, -1.0f, 0.1f };
     float speed = 5.0f;
     float gustStrength = 3.5f;
     float gustFrequency = 0.4f;
+};
+
+struct PrecipitationZone {
+    bool enabled = false;
+    XMFLOAT3 center{0.f, 0.f, 0.f};
+    float halfExtent = 26.f;
+
+    bool Contains(float x, float z) const {
+        return !enabled || (std::abs(x - center.x) <= halfExtent &&
+                            std::abs(z - center.z) <= halfExtent);
+    }
 };
 
 struct SurfaceInteractionSettings {
@@ -79,6 +93,8 @@ struct RainSettings {
     float dropWidth = 0.016f;
     float areaRadius = 26.0f;
     float areaHeight = 20.0f;
+    PrecipitationZone zone;
+    std::optional<float> cloudDensityOverride;
 
     RainQuality quality = RainQuality::High;
     WeatherPreset weather = WeatherPreset::Clear;

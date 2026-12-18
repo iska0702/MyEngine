@@ -41,7 +41,7 @@ DualSenseAudioSystem::~DualSenseAudioSystem() {
     Shutdown();
 }
 
-bool DualSenseAudioSystem::Initialize() {
+bool DualSenseAudioSystem::Initialize(bool autoSelectDevice) {
     if (m_running.load()) return true;
 
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -62,6 +62,7 @@ bool DualSenseAudioSystem::Initialize() {
     }
 
     RefreshAudioDevices();
+    if (!autoSelectDevice) return true;
 
     // Priority 1: Auto-select DualSense / Wireless Controller audio device (USB or Bluetooth)
     bool opened = false;
@@ -351,8 +352,12 @@ bool DualSenseAudioSystem::SelectPlaybackEndpoint(const std::wstring& id) {
 bool DualSenseAudioSystem::SelectControllerSpeaker() {
     auto& controller = EngineInput::DualSenseController::Get();
     if (!controller.HasNativeOutput()) return false;
-    if (controller.GetPhysicalConnectionType() == EngineInput::DualSenseConnection::Bluetooth)
-        return SelectBluetoothSpeaker();
+    if (controller.GetPhysicalConnectionType() == EngineInput::DualSenseConnection::Bluetooth) {
+        if (!SelectBluetoothSpeaker()) return false;
+        controller.SetSpeakerVolume(0x64);
+        SetChannelRouting(DualSenseChannelRouting::SpeakerOnly);
+        return true;
+    }
     if (controller.GetPhysicalConnectionType() != EngineInput::DualSenseConnection::USB) return false;
 
     if (!IsDualSenseDevice() || IsBluetoothSpeakerSelected() || !IsDeviceOpen()) {
@@ -1247,7 +1252,7 @@ DualSenseAudioSystem& DualSenseAudioSystem::Get() {
 DualSenseAudioSystem::DualSenseAudioSystem() = default;
 DualSenseAudioSystem::~DualSenseAudioSystem() = default;
 
-bool DualSenseAudioSystem::Initialize() {
+bool DualSenseAudioSystem::Initialize(bool) {
     return PS4Audio::Get().Initialize();
 }
 
@@ -1336,7 +1341,7 @@ DualSenseAudioSystem& DualSenseAudioSystem::Get() {
 DualSenseAudioSystem::DualSenseAudioSystem() = default;
 DualSenseAudioSystem::~DualSenseAudioSystem() = default;
 
-bool DualSenseAudioSystem::Initialize() { return true; }
+bool DualSenseAudioSystem::Initialize(bool) { return true; }
 void DualSenseAudioSystem::Shutdown() {}
 
 void DualSenseAudioSystem::RefreshAudioDevices() {}
